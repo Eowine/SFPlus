@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.7
+// @version      0.5.8
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -1852,6 +1852,11 @@
             if (value) host.style.setProperty(property, value);
             else host.style.removeProperty(property);
         });
+        // Les couleurs natives appartiennent à l'espace personnel Sailor.
+        // Le bandeau SF+ reste indépendant et disponible sur tout le site.
+        const colorSpace = getCurrentSpace();
+        if (!colorSpace || colorSpace.type !== 'sailor' || !canCustomizeSpace(colorSpace)) return;
+
         const rules = [];
         const hubSurfaces = [
             '#game_header', '#game_header .game', '#game_header #navigation',
@@ -2847,7 +2852,7 @@
             <div class="sfplus-editor" id="sfplus-editor-interface" hidden>
                 <strong>Couleurs de l'interface</strong>
                 <div class="sfplus-note">
-                    Réglages personnels sur tout SailorFuku, non publiés.
+                    Réglages locaux sur ton profil, ton accueil, ton activité, tes votes et ta messagerie. Seul le bandeau SF+ est personnalisé partout.
                     Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
                     La pipette prélève une couleur. Sur Firefox : clic sur un fond uni, Maj + clic pour le texte ; tu peux aussi coller un code hexadécimal.
                 </div>
