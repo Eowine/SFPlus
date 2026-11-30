@@ -1,0 +1,3754 @@
+// ==UserScript==
+// @name         SF+ — SailorFuku Communautaire
+// @namespace    sfplus.community
+// @version      0.5.2
+// @description  Personnalisation locale et communautaire
+// @homepageURL  https://github.com/Eowine/SFPlus
+// @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
+// @downloadURL  https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
+// @match        https://www.sailorfuku.com/*
+// @match        https://sailorfuku.com/*
+// @exclude      https://www.sailorfuku.com/static/javascript/tiny_mce/*
+// @exclude      https://sailorfuku.com/static/javascript/tiny_mce/*
+// @run-at       document-end
+// @inject-into  content
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
+// @connect      script.google.com
+// @connect      script.googleusercontent.com
+// @noframes
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    if (
+        window.self !== window.top ||
+        /^\/static\/javascript\/tiny_mce(?:\/|$)/i.test(location.pathname)
+    ) {
+        return;
+    }
+
+    const SERVER = 'https://script.google.com/macros/s/AKfycbxKyr2hAfD5TdfQkveyVdi9A6TmFo5VA_Ez5QuqO8af1aXyxuO3oG6nOKedvJjEwJQ/exec';
+
+    const STORAGE_KEY = 'SFPLUS_SETTINGS';
+    const SESSION_KEY = 'SFPLUS_COMMUNITY_SESSIONS';
+
+    const SF_BAR_HEIGHT = 35;
+    const SFPLUS_BAR_HEIGHT = 10;
+
+    const DEFAULTS = {
+        enabled: true,
+        darkMode: false,
+        darkSpaces: [],
+        backgroundImage: '',
+        backgroundColor: '',
+        targets: [],
+        backgrounds: {},
+        migrated030: false,
+        migrated031: false,
+        communityMode: 'full'
+    };
+
+    let settings = {
+        ...DEFAULTS,
+        ...GM_getValue(STORAGE_KEY, {})
+    };
+
+    let styleElement = null;
+    let htmlFrame = null;
+    let overlayFrame = null;
+
+    let currentHTMLPosition = 'background';
+
+    let clubAccess = {
+        key: '',
+        account: '',
+        status: 'idle'
+    };
+
+    let verificationSequence = 0;
+    let publicationSequence = 0;
+    let communityBusy = false;
+
+    let publicCreation = null;
+    let publicStatus = 'idle';
+
+    let lastCommunityIdentity = '';
+
+    // =====================================================
+    // PARAMÈTRES
+    // =====================================================
+
+    function normalizeSettings() {
+        if (!Array.isArray(settings.targets)) {
+            settings.targets = [];
+        }
+
+        if (!Array.isArray(settings.darkSpaces)) {
+            settings.darkSpaces = [];
+        }
+
+        if (
+            !settings.backgrounds ||
+            typeof settings.backgrounds !== 'object' ||
+            Array.isArray(settings.backgrounds)
+        ) {
+            settings.backgrounds = {};
+        }
+
+        if (!['full','simple','off'].includes(settings.communityMode)) {
+            settings.communityMode = 'full';
+        }
+    }
+
+    normalizeSettings();
+
+    function saveSettings() {
+        GM_setValue(STORAGE_KEY, settings);
+    }
+
+    function validateImageURL(value) {
+        if (!value) return null;
+
+        try {
+            const url = new URL(value);
+
+            if (
+                url.protocol !== 'https:' ||
+                url.username ||
+                url.password
+            ) {
+                return null;
+            }
+
+            return url.href;
+        } catch {
+            return null;
+        }
+    }
+
+    function validateColor(value) {
+        return /^#[0-9a-f]{6}$/i.test(value);
+    }
+
+    function getSailorIdFromURL(value) {
+        try {
+            const url = new URL(value, location.origin);
+
+            if (url.origin !== location.origin) return null;
+
+            const match = url.pathname.match(
+                /^\/sailor-(\d+)(?:-[^/]+)?(?:\/|$)/i
+            );
+
+            return match ? match[1] : null;
+        } catch {
+            return null;
+        }
+    }
+
+    // =====================================================
+    // IDENTIFICATION DU COMPTE
+    // =====================================================
+
+    function getConnectedProfile() {
+        const viewer = document.querySelector(
+            '#player_menu #viewer_id'
+        );
+
+        const viewerId =
+            viewer && /^\d+$/.test(viewer.value)
+                ? viewer.value
+                : null;
+
+        const link = document.querySelector(
+            '#game_header #nav-dropdown a[href^="/sailor-"]'
+        );
+
+        if (link) {
+            const id = getSailorIdFromURL(link.href);
+
+            if (id && (!viewerId || viewerId === id)) {
+                return {
+                    id,
+                    url: new URL(link.href, location.origin).href
+                };
+            }
+
+            return null;
+        }
+
+        const profileTab = document.querySelector(
+            '#player_menu #profile-tab[href]'
+        );
+
+        if (profileTab && viewerId) {
+            const id = getSailorIdFromURL(profileTab.href);
+
+            if (id === viewerId) {
+                return {
+                    id,
+                    url: new URL(
+                        profileTab.href,
+                        location.origin
+                    ).href
+                };
+            }
+        }
+
+        return null;
+    }
+
+    function getConnectedSailorId() {
+        return getConnectedProfile()?.id || null;
+    }
+
+    // =====================================================
+    // ESPACES VISITÉS ET ESPACES PERSONNELS
+    // =====================================================
+
+    function getViewedSpace() {
+        const path = location.pathname;
+        const account = getConnectedSailorId();
+
+        if (path === '/' || path === '/activity.html') {
+            if (!account) return null;
+
+            return {
+                type: 'sailor',
+                id: account,
+                account,
+                key: 'sailor-' + account,
+                home: path === '/',
+                activity: path === '/activity.html'
+            };
+        }
+
+        const match = path.match(
+            /^\/(sailor|club)-(\d+)(?:-[^/]+)?(?:\/|$)/i
+        );
+
+        if (!match) return null;
+
+        const type = match[1].toLowerCase();
+        const id = match[2];
+
+        return {
+            type,
+            id,
+            account,
+            key: type + '-' + id,
+            home: false,
+            activity: false
+        };
+    }
+
+    function getCurrentSpace() {
+        const space = getViewedSpace();
+
+        if (!space || !space.account) return null;
+
+        if (
+            space.type === 'sailor' &&
+            space.id !== space.account
+        ) {
+            return null;
+        }
+
+        return space;
+    }
+
+    function sameSpace(a, b) {
+        return !!a && !!b &&
+            a.key === b.key &&
+            a.account === b.account;
+    }
+
+    // =====================================================
+    // VÉRIFICATION LOCALE DES DROITS
+    // =====================================================
+
+    function canCustomizeSpace(space = getCurrentSpace()) {
+        if (!space) return false;
+
+        if (space.type === 'sailor') {
+            return space.id === getConnectedSailorId();
+        }
+
+        return (
+            clubAccess.key === space.key &&
+            clubAccess.account === space.account &&
+            clubAccess.status === 'allowed'
+        );
+    }
+
+    async function readPresidedClubs() {
+        const profile = getConnectedProfile();
+
+        if (!profile) {
+            throw new Error('Compte non identifié.');
+        }
+
+        const response = await fetch(profile.url, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
+
+        if (!response.ok) {
+            throw new Error('Profil inaccessible.');
+        }
+
+        if (getSailorIdFromURL(response.url) !== profile.id) {
+            throw new Error('Profil inattendu.');
+        }
+
+        const source = await response.text();
+
+        const template = document.createElement('template');
+        template.innerHTML = source;
+
+        const doc = template.content;
+
+        const profileId = doc.querySelector(
+            '#player_menu #profile_id'
+        );
+
+        const viewerId = doc.querySelector(
+            '#player_menu #viewer_id'
+        );
+
+        const myProfile = doc.querySelector(
+            '#player_menu #myprofile'
+        );
+
+        if (
+            !profileId ||
+            !viewerId ||
+            !myProfile ||
+            profileId.value !== profile.id ||
+            viewerId.value !== profile.id ||
+            myProfile.value !== '1'
+        ) {
+            throw new Error('Profil personnel non confirmé.');
+        }
+
+        const list = doc.querySelector(
+            '.profile-column-2 > .profile-clubs-list'
+        );
+
+        if (!list) {
+            throw new Error('Liste des clubs introuvable.');
+        }
+
+        const ownedClubs = new Set();
+
+        list.querySelectorAll(
+            ':scope > a.club_presidente[href]'
+        ).forEach(link => {
+            try {
+                const url = new URL(
+                    link.getAttribute('href'),
+                    response.url
+                );
+
+                if (url.origin !== location.origin) return;
+
+                const match = url.pathname.match(
+                    /^\/club-(\d+)(?:-[^/]+)?\/?$/i
+                );
+
+                if (match) {
+                    ownedClubs.add('club-' + match[1]);
+                }
+            } catch {}
+        });
+
+        return ownedClubs;
+    }
+
+    async function verifyCurrentClub(reapply = true) {
+        const space = getCurrentSpace();
+        const sequence = ++verificationSequence;
+
+        clubAccess = {
+            key: space?.key || '',
+            account: space?.account || '',
+            status: 'idle'
+        };
+
+        if (!space || space.type !== 'club') {
+            if (reapply) applyAppearance();
+
+            refreshSpace();
+            refreshDarkOption();
+            refreshCommunity();
+
+            return canCustomizeSpace(space);
+        }
+
+        clubAccess.status = 'pending';
+
+        refreshSpace();
+        refreshDarkOption();
+        refreshCommunity();
+
+        if (reapply) applyAppearance();
+
+        let status = 'error';
+
+        try {
+            const ownedClubs = await readPresidedClubs();
+
+            status = ownedClubs.has(space.key)
+                ? 'allowed'
+                : 'denied';
+        } catch {}
+
+        if (
+            sequence !== verificationSequence ||
+            !sameSpace(space, getCurrentSpace())
+        ) {
+            return false;
+        }
+
+        clubAccess.status = status;
+
+        if (reapply || status !== 'allowed') {
+            applyAppearance();
+        }
+
+        refreshSpace();
+        refreshDarkOption();
+        refreshCommunity();
+
+        return status === 'allowed';
+    }
+
+    async function authorizeLocalSpace(space) {
+        if (!space) return false;
+
+        if (space.type === 'club') {
+            if (clubAccess.status === 'pending') return false;
+
+            if (!await verifyCurrentClub(false)) {
+                message.textContent = 'Présidence non vérifiée.';
+                return false;
+            }
+        }
+
+        if (
+            !sameSpace(space, getCurrentSpace()) ||
+            !canCustomizeSpace(space)
+        ) {
+            return false;
+        }
+
+        if (!settings.targets.includes(space.key)) {
+            settings.targets.push(space.key);
+        }
+
+        return true;
+    }
+
+    function isPersonalSpace() {
+        const space = getCurrentSpace();
+
+        return canCustomizeSpace(space) &&
+            settings.targets.includes(space.key);
+    }
+
+    function isDarkSpace(space = getCurrentSpace()) {
+        return canCustomizeSpace(space) &&
+            settings.targets.includes(space.key) &&
+            settings.darkSpaces.includes(space.key);
+    }
+
+    // =====================================================
+    // CONFIGURATIONS LOCALES
+    // =====================================================
+
+    function normalizeBackground(saved = {}) {
+        if (!saved || typeof saved !== 'object') {
+            saved = {};
+        }
+
+        return {
+            image: validateImageURL(saved.image) || '',
+            color: validateColor(saved.color) ? saved.color : '',
+            html: typeof saved.html === 'string' ? saved.html : '',
+            useHTML: saved.useHTML === true,
+
+            overlayHTML:
+                typeof saved.overlayHTML === 'string'
+                    ? saved.overlayHTML
+                    : '',
+
+            useOverlay: saved.useOverlay === true,
+            darkMode: saved.darkMode === true
+        };
+    }
+
+    function getSpaceBackground(space = getCurrentSpace()) {
+        if (!space || !canCustomizeSpace(space)) {
+            return normalizeBackground();
+        }
+
+        return normalizeBackground(
+            settings.backgrounds[space.key]
+        );
+    }
+
+    if (!settings.migrated030) {
+        settings.targets.forEach(key => {
+            if (!/^(sailor|club)-\d+$/.test(key)) return;
+
+            if (!settings.backgrounds[key]) {
+                settings.backgrounds[key] = {
+                    image: validateImageURL(
+                        settings.backgroundImage
+                    ) || '',
+
+                    color: validateColor(
+                        settings.backgroundColor
+                    ) ? settings.backgroundColor : '',
+
+                    html: '',
+                    useHTML: false,
+                    overlayHTML: '',
+                    useOverlay: false
+                };
+            }
+        });
+
+        settings.migrated030 = true;
+        saveSettings();
+    }
+
+    if (!settings.migrated031) {
+        const space = getCurrentSpace();
+
+        if (
+            settings.darkMode &&
+            space &&
+            (
+                space.type === 'sailor' ||
+                settings.targets.includes(space.key)
+            )
+        ) {
+            if (!settings.targets.includes(space.key)) {
+                settings.targets.push(space.key);
+            }
+
+            if (!settings.darkSpaces.includes(space.key)) {
+                settings.darkSpaces.push(space.key);
+            }
+        }
+
+        settings.darkMode = false;
+        settings.migrated031 = true;
+
+        saveSettings();
+    }
+
+    // =====================================================
+    // COMMUNICATION AVEC LE SERVEUR SF+
+    // =====================================================
+
+    function apiRequest(action, data = null) {
+        return new Promise((resolve, reject) => {
+            let url = SERVER;
+
+            const options = {
+                method: data ? 'POST' : 'GET',
+                anonymous: true,
+                timeout: 20000,
+
+                onload(response) {
+                    try {
+                        if (
+                            response.status < 200 ||
+                            response.status >= 300
+                        ) {
+                            throw new Error(
+                                'Erreur HTTP ' + response.status
+                            );
+                        }
+
+                        const result = JSON.parse(
+                            response.responseText
+                        );
+
+                        if (!result || typeof result !== 'object') {
+                            throw new Error('Réponse serveur invalide.');
+                        }
+
+                        resolve(result);
+                    } catch (error) {
+                        reject(error);
+                    }
+                },
+
+                onerror() {
+                    reject(new Error('Serveur SF+ inaccessible.'));
+                },
+
+                ontimeout() {
+                    reject(new Error('Le serveur ne répond pas.'));
+                },
+
+                onabort() {
+                    reject(new Error('Requête interrompue.'));
+                }
+            };
+
+            if (data) {
+                options.headers = {
+                    'Content-Type': 'application/json'
+                };
+
+                options.data = JSON.stringify({
+                    ...data,
+                    action
+                });
+            } else {
+                url += '?' + new URLSearchParams({
+                    action
+                }).toString();
+            }
+
+            options.url = url;
+
+            GM_xmlhttpRequest(options);
+        });
+    }
+
+    function apiReadCreation(key) {
+        return new Promise((resolve, reject) => {
+            const url = SERVER + '?' + new URLSearchParams({
+                action: 'consulter',
+                espace: key
+            }).toString();
+
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url,
+                anonymous: true,
+                timeout: 20000,
+
+                onload(response) {
+                    try {
+                        if (
+                            response.status < 200 ||
+                            response.status >= 300
+                        ) {
+                            throw new Error('Lecture impossible.');
+                        }
+
+                        const result = JSON.parse(
+                            response.responseText
+                        );
+
+                        if (!result.ok || result.espace !== key) {
+                            throw new Error('Réponse inattendue.');
+                        }
+
+                        resolve(result);
+                    } catch (error) {
+                        reject(error);
+                    }
+                },
+
+                onerror() {
+                    reject(new Error('Serveur inaccessible.'));
+                },
+
+                ontimeout() {
+                    reject(new Error('Délai dépassé.'));
+                },
+
+                onabort() {
+                    reject(new Error('Lecture interrompue.'));
+                }
+            });
+        });
+    }
+
+    async function refreshPublicCreation() {
+        const space = getViewedSpace();
+        const sequence = ++publicationSequence;
+
+        publicCreation = null;
+        publicStatus = 'idle';
+
+        applyAppearance();
+
+        if (!space || settings.communityMode === 'off') {
+            refreshSpace();
+            refreshCommunity();
+            return;
+        }
+
+        publicStatus = 'pending';
+        refreshCommunity();
+
+        try {
+            const result = await apiReadCreation(space.key);
+
+            if (
+                sequence !== publicationSequence ||
+                !sameSpace(space, getViewedSpace())
+            ) {
+                return;
+            }
+
+            publicCreation = result.personnalisation
+                ? {
+                    key: space.key,
+                    configuration: normalizeBackground(
+                        result.personnalisation
+                    )
+                }
+                : null;
+
+            publicStatus = publicCreation
+                ? 'published'
+                : 'empty';
+
+        } catch {
+            if (sequence !== publicationSequence) return;
+
+            publicCreation = null;
+            publicStatus = 'error';
+        }
+
+        applyAppearance();
+        refreshSpace();
+        refreshCommunity();
+    }
+
+    // =====================================================
+    // SESSIONS COMMUNAUTAIRES PRIVÉES
+    // =====================================================
+
+    function getSessions() {
+        const sessions = GM_getValue(SESSION_KEY, {});
+
+        return sessions && typeof sessions === 'object'
+            ? sessions
+            : {};
+    }
+
+    function getSession(id = getConnectedSailorId()) {
+        if (!id) return null;
+
+        return getSessions()[id] || null;
+    }
+
+    function storeSession(id, session) {
+        const sessions = getSessions();
+
+        if (session) {
+            sessions[id] = session;
+        } else {
+            delete sessions[id];
+        }
+
+        GM_setValue(SESSION_KEY, sessions);
+    }
+
+    function generateSecret() {
+        const bytes = new Uint8Array(32);
+
+        crypto.getRandomValues(bytes);
+
+        return Array.from(
+            bytes,
+            byte => byte.toString(16).padStart(2, '0')
+        ).join('');
+    }
+
+    function hasVerifiedSession(id = getConnectedSailorId()) {
+        const session = getSession(id);
+
+        return !!session &&
+            session.verified === true &&
+            /^[a-f0-9]{64}$/.test(session.secret || '') &&
+            Number(session.expiration) > Date.now();
+    }
+
+    function authData(id) {
+        const session = getSession(id);
+
+        if (!hasVerifiedSession(id)) {
+            throw new Error(
+                'Vérifie ton compte SF+ au préalable.'
+            );
+        }
+
+        return {
+            sailorId: id,
+            secret: session.secret
+        };
+    }
+
+    function canonicalProfileURL(profile) {
+        const url = new URL(profile.url);
+
+        return 'https://www.sailorfuku.com' + url.pathname;
+    }
+
+    // =====================================================
+    // VÉRIFICATION COMMUNAUTAIRE
+    // =====================================================
+
+    async function communityAction(callback) {
+        if (communityBusy) return;
+
+        communityBusy = true;
+        refreshCommunity();
+
+        try {
+            await callback();
+        } catch (error) {
+            communityMessage.textContent =
+                error.message || 'Action impossible.';
+        } finally {
+            communityBusy = false;
+            refreshCommunity();
+        }
+    }
+
+    async function requestVerification() {
+        return communityAction(async () => {
+            const profile = getConnectedProfile();
+
+            if (!profile) {
+                throw new Error('Connecte-toi à SailorFuku.');
+            }
+
+            if (hasVerifiedSession(profile.id)) {
+                throw new Error('Ton compte est déjà vérifié.');
+            }
+
+            const existing = getSession(profile.id);
+
+            if (
+                existing?.code &&
+                !existing.verified &&
+                existing.challengeExpiration > Date.now()
+            ) {
+                communityMessage.textContent =
+                    'Utilise le code de vérification déjà généré.';
+                return;
+            }
+
+            const secret = generateSecret();
+
+            const result = await apiRequest(
+                'demanderVerification',
+                {
+                    sailorId: profile.id,
+                    profil: canonicalProfileURL(profile),
+                    secret
+                }
+            );
+
+            if (!result.ok) {
+                throw new Error(
+                    result.erreur || 'Demande refusée.'
+                );
+            }
+
+            if (!/^SFPLUS-[a-f0-9]{32}$/.test(result.code || '')) {
+                throw new Error('Code serveur invalide.');
+            }
+
+            storeSession(profile.id, {
+                secret,
+                code: result.code,
+                challengeExpiration: Number(result.expiration),
+                verified: false
+            });
+
+            communityMessage.textContent =
+                'Ton code est prêt à être copié.';
+        });
+    }
+
+    // =====================================================
+    // COPIE DU CODE EN BLANC
+    // =====================================================
+
+    function copyVerificationCode(formatted = true) {
+        const session = getSession();
+
+        if (
+            !session ||
+            session.verified ||
+            session.challengeExpiration <= Date.now() ||
+            !/^SFPLUS-[a-f0-9]{32}$/.test(session.code || '')
+        ) {
+            communityMessage.textContent =
+                'Ce code a expiré. Génère un nouveau code.';
+
+            refreshCommunity();
+            return;
+        }
+
+        try {
+            if (formatted) {
+                const html =
+                    '<span style="color: #ffffff;">' +
+                    session.code +
+                    '</span>';
+
+                GM_setClipboard(html, 'html');
+
+                communityMessage.textContent =
+                    'Colle maintenant le code dans ta présentation, en mode édition normal. Il est mis en forme en blanc.';
+
+            } else {
+                GM_setClipboard(session.code, 'text');
+
+                communityMessage.textContent =
+                    'Colle le code dans ta présentation puis enregistre-la.';
+            }
+
+        } catch {
+            challengeInput.focus();
+            challengeInput.select();
+
+            communityMessage.textContent =
+                'La copie automatique est indisponible. Tu peux copier manuellement le code sélectionné.';
+        }
+    }
+
+    async function verifyCommunityAccount() {
+        return communityAction(async () => {
+            const profile = getConnectedProfile();
+            const session = getSession(profile?.id);
+
+            if (
+                !profile ||
+                !session?.code ||
+                session.challengeExpiration <= Date.now()
+            ) {
+                throw new Error(
+                    'Génère un nouveau code de vérification.'
+                );
+            }
+
+            const result = await apiRequest(
+                'verifierCompte',
+                {
+                    code: session.code,
+                    secret: session.secret
+                }
+            );
+
+            if (!result.ok) {
+                throw new Error(
+                    result.erreur || 'Vérification refusée.'
+                );
+            }
+
+            if (String(result.sailorId) !== profile.id) {
+                throw new Error('Compte inattendu.');
+            }
+
+            storeSession(profile.id, {
+                secret: session.secret,
+                verified: true,
+                expiration: Number(result.expiration)
+            });
+
+            communityDetails.open = false;
+
+            communityMessage.textContent =
+                'Compte vérifié ! Tu peux maintenant publier tes personnalisations. Le code de ta présentation peut être retiré.';
+        });
+    }
+
+    async function testServer() {
+        return communityAction(async () => {
+            const result = await apiRequest('status');
+
+            if (!result.ok) {
+                throw new Error('Serveur indisponible.');
+            }
+
+            communityMessage.textContent =
+                'Serveur connecté — V.' + result.version;
+        });
+    }
+
+    async function checkSession() {
+        return communityAction(async () => {
+            const id = getConnectedSailorId();
+
+            const result = await apiRequest(
+                'session',
+                authData(id)
+            );
+
+            if (!result.ok) {
+                throw new Error(
+                    result.erreur || 'Session refusée.'
+                );
+            }
+
+            communityMessage.textContent =
+                'Session communautaire reconnue.';
+        });
+    }
+
+    function disconnectCommunity() {
+        const id = getConnectedSailorId();
+
+        if (!id) return;
+
+        if (!confirm(
+            'Effacer la session SF+ de ce navigateur ? Tes publications resteront en ligne.'
+        )) return;
+
+        storeSession(id, null);
+
+        communityDetails.open = true;
+
+        communityMessage.textContent =
+            'Session locale effacée.';
+
+        refreshCommunity();
+    }
+
+    // =====================================================
+    // PUBLICATION ET RETRAIT
+    // =====================================================
+
+    async function publishCurrentSpace() {
+        return communityAction(async () => {
+            const space = getCurrentSpace();
+
+            if (!space || !canCustomizeSpace(space)) {
+                throw new Error(
+                    'Cet espace ne peut pas être publié par ton compte.'
+                );
+            }
+
+            const auth = authData(space.account);
+
+            if (!confirm(
+                'Publier les personnalisations de cet espace pour les utilisateurs de SF+ ? Les codes HTML, CSS et JS seront publics.'
+            )) return;
+
+            if (!await authorizeLocalSpace(space)) {
+                throw new Error('Droits locaux non vérifiés.');
+            }
+
+            const configuration = {
+                ...getSpaceBackground(space),
+                darkMode: isDarkSpace(space)
+            };
+
+            const result = await apiRequest('publier', {
+                ...auth,
+                espace: space.key,
+                configuration
+            });
+
+            if (!result.ok) {
+                throw new Error(
+                    result.erreur || 'Publication refusée.'
+                );
+            }
+
+            communityMessage.textContent =
+                'Création publiée pour la communauté.';
+
+            if (sameSpace(space, getViewedSpace())) {
+                await refreshPublicCreation();
+            }
+        });
+    }
+
+    async function unpublishCurrentSpace() {
+        return communityAction(async () => {
+            const space = getCurrentSpace();
+
+            if (!space || !canCustomizeSpace(space)) {
+                throw new Error('Espace non autorisé.');
+            }
+
+            const auth = authData(space.account);
+
+            if (!confirm(
+                'Retirer cet espace de la communauté ? Tes créations locales seront conservées.'
+            )) return;
+
+            const result = await apiRequest('retirer', {
+                ...auth,
+                espace: space.key
+            });
+
+            if (!result.ok) {
+                throw new Error(
+                    result.erreur || 'Retrait refusé.'
+                );
+            }
+
+            communityMessage.textContent =
+                'Publication retirée. Décors locaux conservés.';
+
+            if (sameSpace(space, getViewedSpace())) {
+                await refreshPublicCreation();
+            }
+        });
+    }
+
+    // =====================================================
+    // CALQUES HTML / CSS / JS
+    // =====================================================
+
+    function removeHTMLBackground() {
+        if (htmlFrame) {
+            htmlFrame.remove();
+            htmlFrame = null;
+        }
+
+        if (overlayFrame) {
+            overlayFrame.remove();
+            overlayFrame = null;
+        }
+    }
+
+    function prepareHTML(value, allowJS) {
+        const template = document.createElement('template');
+
+        template.innerHTML = value;
+
+        template.content.querySelectorAll(
+            'script[src], iframe, frame, frameset, object, embed,' +
+            'base, meta, link, portal, form'
+        ).forEach(element => element.remove());
+
+        if (!allowJS) {
+            template.content.querySelectorAll('script')
+                .forEach(element => element.remove());
+        }
+
+        return template.innerHTML;
+    }
+
+    function createHTMLDocument(value, allowJS) {
+        const content = prepareHTML(value, allowJS);
+
+        return `
+            <!DOCTYPE html>
+            <html lang="fr" style="color-scheme:light!important">
+            <head>
+                <meta charset="UTF-8">
+                <meta name="color-scheme" content="light">
+                <meta name="viewport"
+                    content="width=device-width, initial-scale=1">
+                <meta name="referrer" content="no-referrer">
+
+                <meta http-equiv="Content-Security-Policy"
+                    content="
+                        default-src 'none';
+                        script-src ${allowJS
+                            ? "'unsafe-inline'"
+                            : "'none'"};
+                        style-src 'unsafe-inline';
+                        img-src https: data:;
+                        font-src https: data:;
+                        media-src https: data:;
+                        connect-src 'none';
+                        frame-src 'none';
+                        object-src 'none';
+                        worker-src 'none';
+                        base-uri 'none';
+                        form-action 'none';
+                    ">
+
+                <style>
+                    :root {
+                        color-scheme:light!important;
+                    }
+
+                    html,body {
+                        width:100%;
+                        height:100%;
+                        margin:0;
+                        padding:0;
+                        overflow:hidden;
+                        background:transparent;
+                    }
+
+                    * {
+                        box-sizing:border-box;
+                    }
+                </style>
+            </head>
+
+            <body>${content}</body>
+            </html>
+        `;
+    }
+
+    function applyHTMLBackground(
+        value,
+        foreground = false,
+        allowJS = true
+    ) {
+        if (!value || !value.trim()) return;
+
+        const frame = document.createElement('iframe');
+
+        frame.id = foreground
+            ? 'sfplus-html-overlay'
+            : 'sfplus-html-background';
+
+        frame.setAttribute(
+            'sandbox',
+            allowJS ? 'allow-scripts' : ''
+        );
+
+        frame.setAttribute('aria-hidden', 'true');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+
+        frame.setAttribute(
+            'title',
+            foreground ? 'Animation SF+' : 'Décor SF+'
+        );
+
+        frame.tabIndex = -1;
+        frame.inert = true;
+
+        frame.style.cssText = `
+            position:fixed!important;
+            inset:0!important;
+            width:100%!important;
+            height:100%!important;
+            margin:0!important;
+            padding:0!important;
+            border:none!important;
+            background:transparent!important;
+            color-scheme:light!important;
+            pointer-events:none!important;
+            z-index:${foreground ? '2147483646' : '-1'}!important;
+            display:block!important;
+        `;
+
+        frame.srcdoc = createHTMLDocument(value, allowJS);
+
+        document.documentElement.appendChild(frame);
+
+        if (foreground) {
+            overlayFrame = frame;
+        } else {
+            htmlFrame = frame;
+        }
+    }
+
+    // =====================================================
+    // MODE SOMBRE
+    // =====================================================
+
+    function getDarkRules() {
+        return `
+            html:root {
+                color-scheme:dark!important;
+                background:#030303!important;
+                color:#999999!important;
+            }
+
+            body,body.main-body {
+                background:transparent!important;
+                color:#999999!important;
+            }
+
+            #container,#contentContainer,#content {
+                background-color:transparent!important;
+                background-image:none!important;
+                color:#999999!important;
+            }
+
+            #game_header,#player_menu,
+            #game_header .game,#player_menu .game,
+            #player_menu .menu-links,
+            #game_header #navigation,
+            #game_header #navigation-extra,
+            #game_header .menu-ressources {
+                background:#070707!important;
+                color:#999999!important;
+                border-color:#303030!important;
+                box-shadow:none!important;
+            }
+
+            #player_menu .menu-links > a,
+            #game_header .nav-button,
+            #game_header .nav-button > a,
+            #game_header .ressource {
+                background:#080808!important;
+                background-image:none!important;
+                color:#929292!important;
+                border-color:#353535!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            #player_menu .menu-links > a {
+                box-shadow:inset 0 0 0 1px #353535!important;
+            }
+
+            #player_menu .menu-links > a:hover,
+            #game_header .nav-button > a:hover {
+                background:#181818!important;
+                color:#c0c0c0!important;
+                border-color:#505050!important;
+            }
+
+            #player_menu .menu-links > a.active {
+                background:#141414!important;
+                color:#b5b5b5!important;
+                border-color:#505050!important;
+            }
+
+            #game_header .fa,#player_menu .fa {
+                color:inherit!important;
+                text-shadow:none!important;
+            }
+
+            .jq-dropdown-menu,.jq-dropdown-panel,
+            .ui-menu,.ui-dialog,.ui-dialog-content,
+            .ui-widget-content {
+                background:#0b0b0b!important;
+                color:#999999!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            .jq-dropdown-menu a {
+                color:#999999!important;
+                background:transparent!important;
+            }
+
+            .jq-dropdown-menu a:hover {
+                color:#cccccc!important;
+                background:#1b1b1b!important;
+            }
+
+            .jq-dropdown-divider {
+                border-color:#333333!important;
+            }
+
+            .profile-summary,.profile-summary-grid,
+            .profile-identity,.profile-facts,
+            .profile-scores,.profile-score,
+            .profile-streak,.profile-book,
+            .profile-book-shelf,.profile-column-1,
+            .profile-column-2,.profile-clubs-list,
+            .profile-wishlist,.profile-edit,
+            .profilRessources,.articleCadre,
+            .amiesListe,#amies2,#commentaires,
+            #commentaires .bubble,.presentation-content,
+            .room-menu,.menuDecoration,#listeDecoration {
+                background-color:#0b0b0b!important;
+                color:#999999!important;
+                border-color:#303030!important;
+                box-shadow:none!important;
+            }
+
+            .profile-book-shelfline,
+            .profile-book-shelfline::before,
+            .profile-book-shelfline::after {
+                background:#303030!important;
+                background-image:none!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            #content .profilRessources.articleCadre {
+                background-color:#0b0b0b!important;
+                background-image:none!important;
+                border-color:#383838!important;
+                color:#999999!important;
+                box-shadow:none!important;
+            }
+
+            #content .profilRessources.articleCadre a.article {
+                background-color:#0b0b0b!important;
+                background-image:none!important;
+                border-color:#383838!important;
+                color:#999999!important;
+                outline:1px solid #383838!important;
+                outline-offset:-1px!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            #content .profilRessources.articleCadre a.article:hover {
+                background-color:#151515!important;
+                outline-color:#555555!important;
+            }
+
+            #content .profilRessources.articleCadre .carre.photo {
+                background-color:#101010!important;
+                background-image:none!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            #content .profilRessources.articleCadre .article_info {
+                background-color:#080808!important;
+                background-image:none!important;
+                border-color:#383838!important;
+                color:#999999!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            #content .profilRessources.articleCadre .article_info .valeur {
+                background:transparent!important;
+                color:#aaaaaa!important;
+                border-color:#383838!important;
+                text-shadow:none!important;
+            }
+
+            #content .profilRessources.articleCadre .data,
+            #content .amiesListe .data,
+            #content #amies2 .data,
+            #content .profile-column-1 .data:has(>a[href*="amies_id="]) {
+                background-color:#0b0b0b!important;
+                background-image:none!important;
+                border-color:#383838!important;
+                color:#999999!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            #content .profilRessources.articleCadre .data a,
+            #content .profilRessources.articleCadre .data span,
+            #content .profilRessources.articleCadre .data strong,
+            #content .data > a[href*="amies_id="] {
+                color:#aaaaaa!important;
+                text-shadow:none!important;
+            }
+
+            #content .data > a[href*="amies_id="] {
+                background:transparent!important;
+                border-color:#383838!important;
+            }
+
+            #content .data > a[href*="amies_id="]:hover {
+                color:#cccccc!important;
+            }
+
+            #commentaires .bubble,
+            #commentaires .bubble .bloc,
+            #content .bubble {
+                background-color:#0b0b0b!important;
+                background-image:none!important;
+                color:#999999!important;
+                border-color:#303030!important;
+                box-shadow:none!important;
+            }
+
+            #commentaires .bubble .text,
+            #content .bubble .text {
+                background-color:#151515!important;
+                background-image:none!important;
+                color:#aaaaaa!important;
+                border-color:#383838!important;
+                box-shadow:inset 0 0 0 1px #383838!important;
+                text-shadow:none!important;
+            }
+
+            #commentaires .bubble .text a,
+            #content .bubble .text a {
+                color:#b0b0b0!important;
+            }
+
+            #commentaires .bubble .text .control,
+            #content .bubble .text .control {
+                background:transparent!important;
+                color:#777777!important;
+                border-color:#383838!important;
+            }
+
+            #commentaires .bubble .text .control a,
+            #content .bubble .text .control a {
+                background:transparent!important;
+                color:#777777!important;
+                text-shadow:none!important;
+            }
+
+            #commentaires .bubble .text .control a:hover,
+            #content .bubble .text .control a:hover {
+                color:#cccccc!important;
+            }
+
+            .shop.wishlist,.profile-wishlist {
+                background-color:#0b0b0b!important;
+                background-image:none!important;
+                color:#999999!important;
+                border-color:#383838!important;
+            }
+
+            .wishlist .article,.profile-wishlist .article {
+                background-color:#0b0b0b!important;
+                border-color:#383838!important;
+                outline:1px solid #383838!important;
+                outline-offset:-1px!important;
+                box-shadow:none!important;
+            }
+
+            .wishlist .article .photo,
+            .profile-wishlist .article .photo {
+                background-color:#101010!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            .wishlist .article .creator,
+            .profile-wishlist .article .creator {
+                color:#999999!important;
+                border-color:#383838!important;
+            }
+
+            .wishlist .article .price,
+            .profile-wishlist .article .price {
+                background-color:#080808!important;
+                color:#aaaaaa!important;
+                border-color:#383838!important;
+            }
+
+            .wishlist .wishlist-more,
+            .profile-wishlist .wishlist-more,
+            a.wishlist-more {
+                background:#080808!important;
+                color:#999999!important;
+                border:1px solid #383838!important;
+                box-sizing:border-box!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            a.wishlist-more:hover {
+                background:#181818!important;
+                color:#cccccc!important;
+                border-color:#555555!important;
+            }
+
+            #content h1,#content h2,
+            #content h3,#content h4,
+            .ui-dialog-titlebar {
+                background-color:#101010!important;
+                background-image:none!important;
+                color:#a0a0a0!important;
+                border-color:#333333!important;
+                text-shadow:none!important;
+            }
+
+            #content a,#contentContainer a {
+                color:#a0a0a0;
+            }
+
+            #content a:hover {
+                color:#d0d0d0;
+            }
+
+            button,input[type="button"],
+            input[type="submit"],input[type="reset"],
+            a.button,.button,.ui-button,
+            .button-profile-decoration-edit,
+            .button-profile-extra,
+            .button-profile-bubble,
+            .button-profile-outfit-edit,
+            .pbook-archives-toggle {
+                background-color:#080808!important;
+                background-image:none!important;
+                color:#999999!important;
+                border:1px solid #383838!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            button:hover,a.button:hover,
+            input[type="submit"]:hover,
+            input[type="button"]:hover {
+                background-color:#1b1b1b!important;
+                color:#cccccc!important;
+                border-color:#505050!important;
+            }
+
+            input[type="text"],input[type="email"],
+            input[type="password"],input[type="search"],
+            input[type="number"],input[type="url"],
+            textarea,select {
+                background:#080808!important;
+                color:#b0b0b0!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            input::placeholder,textarea::placeholder {
+                color:#777777!important;
+            }
+
+            input:focus,textarea:focus,select:focus {
+                border-color:#777777!important;
+            }
+
+            input[type="checkbox"],input[type="radio"] {
+                accent-color:#707070!important;
+            }
+
+            table {
+                color:#999999;
+                border-color:#303030;
+            }
+
+            th {
+                background-color:#111111!important;
+                color:#aaaaaa!important;
+                border-color:#333333!important;
+            }
+
+            td {
+                border-color:#303030;
+            }
+
+            hr {
+                border-color:#333333!important;
+            }
+
+            #jeuContenu.activity,
+            #jeuContenu.activity .activity-feed {
+                background-color:#030303!important;
+                background-image:none!important;
+                color:#999999!important;
+                border-color:#303030!important;
+                box-shadow:none!important;
+            }
+
+            #jeuContenu.activity > h2,
+            #jeuContenu.activity .activity-title {
+                background-color:#101010!important;
+                background-image:none!important;
+                color:#aaaaaa!important;
+                border-color:#383838!important;
+                text-shadow:none!important;
+                box-shadow:none!important;
+            }
+
+            #jeuContenu.activity .activity-lede {
+                background:transparent!important;
+                color:#888888!important;
+                border-color:#303030!important;
+            }
+
+            #jeuContenu.activity .activity-section {
+                background-color:#0b0b0b!important;
+                background-image:none!important;
+                color:#999999!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            #jeuContenu.activity .activity-list,
+            #jeuContenu.activity .activity-list > li {
+                background-color:#080808!important;
+                background-image:none!important;
+                color:#999999!important;
+                border-color:#303030!important;
+                box-shadow:none!important;
+            }
+
+            #jeuContenu.activity .activity-list > li > a {
+                background:transparent!important;
+                color:#aaaaaa!important;
+                text-shadow:none!important;
+                border-color:#303030!important;
+            }
+
+            #jeuContenu.activity .activity-list > li:hover {
+                background-color:#141414!important;
+            }
+
+            #jeuContenu.activity .activity-list > li > a:hover {
+                color:#cccccc!important;
+            }
+
+            #jeuContenu.activity .activity-list > li.is-unread {
+                background-color:#191919!important;
+                background-image:none!important;
+                color:#b5b5b5!important;
+                border-color:#454545!important;
+                box-shadow:inset 2px 0 0 #707070!important;
+            }
+
+            #jeuContenu.activity .activity-list > li.is-unread > a {
+                color:#b5b5b5!important;
+            }
+
+            #jeuContenu.activity .activity-list > li.is-unread:hover {
+                background-color:#222222!important;
+            }
+
+            #jeuContenu.activity .activity-unread {
+                background-color:#202020!important;
+                background-image:none!important;
+                color:#aaaaaa!important;
+                border-color:#454545!important;
+                text-shadow:none!important;
+                box-shadow:none!important;
+            }
+
+            #jeuContenu.activity .activity-when {
+                background:transparent!important;
+                color:#777777!important;
+                text-shadow:none!important;
+            }
+
+            #jeuContenu.activity a.activity-read-all {
+                background-color:#080808!important;
+                background-image:none!important;
+                color:#aaaaaa!important;
+                border:1px solid #383838!important;
+                border-radius:4px!important;
+                padding:3px 7px!important;
+                text-shadow:none!important;
+                box-shadow:none!important;
+            }
+
+            #jeuContenu.activity a.activity-read-all:hover {
+                background-color:#181818!important;
+                color:#cccccc!important;
+                border-color:#555555!important;
+            }
+
+            #jeuContenu.activity .activity-list .money,
+            #jeuContenu.activity .activity-list .ruby {
+                color:#aaaaaa!important;
+                text-shadow:none!important;
+            }
+
+            #sfplus-html-background,#sfplus-html-overlay {
+                color-scheme:light!important;
+                background:transparent!important;
+                pointer-events:none!important;
+            }
+
+            html,body,textarea {
+                scrollbar-color:#383838 #080808;
+            }
+
+            ::selection {
+                background:#414141;
+                color:#eeeeee;
+            }
+        `;
+    }
+
+    // =====================================================
+    // APPARENCE À AFFICHER
+    // =====================================================
+
+    function getDisplayConfiguration() {
+        const space = getViewedSpace();
+
+        if (isPersonalSpace()) {
+            return {
+                ...getSpaceBackground(),
+                darkMode: isDarkSpace(),
+                enabled: settings.enabled,
+                allowJS: true,
+                source: 'local'
+            };
+        }
+
+        if (
+            settings.communityMode !== 'off' &&
+            space &&
+            publicCreation?.key === space.key
+        ) {
+            return {
+                ...publicCreation.configuration,
+                enabled: true,
+                allowJS: settings.communityMode === 'full',
+                source: 'public'
+            };
+        }
+
+        return {
+            ...normalizeBackground(),
+            enabled: false,
+            allowJS: false,
+            source: 'original'
+        };
+    }
+
+    // =====================================================
+    // APPLICATION DES CALQUES
+    // =====================================================
+
+    function applyAppearance() {
+        if (styleElement) {
+            styleElement.remove();
+            styleElement = null;
+        }
+
+        removeHTMLBackground();
+
+        const config = getDisplayConfiguration();
+        const dark = config.darkMode;
+
+        host.classList.toggle('sfplus-dark', dark);
+
+        const rules = [];
+
+        if (dark) {
+            rules.push(getDarkRules());
+        }
+
+        if (!config.enabled) {
+            if (rules.length) {
+                styleElement = GM_addStyle(rules.join('\n'));
+            }
+
+            return;
+        }
+
+        const image = config.image;
+        const color = config.color;
+
+        const useHTML =
+            config.useHTML &&
+            config.html.trim() !== '';
+
+        const useOverlay =
+            config.useOverlay &&
+            config.overlayHTML.trim() !== '';
+
+        if (image || color) {
+            rules.push(`
+                html:root {
+                    background-color:${color || (
+                        dark ? '#030303' : 'transparent'
+                    )}!important;
+
+                    background-image:${image
+                        ? `url(${JSON.stringify(image)})`
+                        : 'none'}!important;
+
+                    background-position:center center!important;
+                    background-repeat:no-repeat!important;
+                    background-size:cover!important;
+                    background-attachment:fixed!important;
+                }
+
+                html body.main-body {
+                    background:transparent!important;
+                    background-image:none!important;
+                }
+            `);
+        }
+
+        if (useHTML && (image || color || dark)) {
+            rules.push(`
+                html body {
+                    background:transparent!important;
+                }
+            `);
+        }
+
+        if (rules.length) {
+            styleElement = GM_addStyle(rules.join('\n'));
+        }
+
+        if (useHTML) {
+            applyHTMLBackground(
+                config.html,
+                false,
+                config.allowJS
+            );
+        }
+
+        if (useOverlay) {
+            applyHTMLBackground(
+                config.overlayHTML,
+                true,
+                config.allowJS
+            );
+        }
+    }
+
+    // =====================================================
+    // INTERFACE SF+
+    // =====================================================
+
+    const host = document.createElement('div');
+
+    host.id = 'sfplus-interface';
+
+    host.style.cssText = `
+        position:fixed!important;
+        top:${SF_BAR_HEIGHT}px!important;
+        left:0!important;
+        right:0!important;
+        width:100%!important;
+        height:${SFPLUS_BAR_HEIGHT}px!important;
+        z-index:2147483647!important;
+        margin:0!important;
+        padding:0!important;
+        border:none!important;
+    `;
+
+    const shadow = host.attachShadow({ mode:'open' });
+
+    shadow.innerHTML = `
+        <style>
+
+            :host {
+                --panel:#faf9f6;
+                --surface:#eee9e0;
+                --button:#eee8df;
+                --button-hover:#e1d6c7;
+                --border:#c9baa7;
+                --text:#49443e;
+                --muted:#93887b;
+                --accent:#b69b79;
+                --input:#ffffff;
+                --bar:#c5a378;
+                --bar-hover:#e8cda7;
+                --bar-text:#fff5e5;
+                --publish:#b69b79;
+                --publish-hover:#a98d69;
+                --publish-text:#ffffff;
+
+                font-family:Arial,sans-serif;
+                font-size:12px;
+                color:var(--text);
+            }
+
+            :host(.sfplus-dark) {
+                --panel:#090909;
+                --surface:#101010;
+                --button:#050505;
+                --button-hover:#181818;
+                --border:#383838;
+                --text:#a0a0a0;
+                --muted:#777777;
+                --accent:#555555;
+                --input:#050505;
+                --bar:#202020;
+                --bar-hover:#303030;
+                --bar-text:#aaaaaa;
+                --publish:#262626;
+                --publish-hover:#353535;
+                --publish-text:#cccccc;
+
+                color-scheme:dark;
+            }
+
+            * {
+                box-sizing:border-box;
+            }
+
+            [hidden] {
+                display:none!important;
+            }
+
+            button,input,textarea,select {
+                font-family:inherit;
+            }
+
+            button {
+                cursor:pointer;
+            }
+
+            button:disabled {
+                opacity:.35;
+                cursor:not-allowed;
+            }
+
+            #sfplus-bar {
+                position:relative;
+                display:flex;
+                align-items:center;
+                justify-content:center;
+                width:100%;
+                height:${SFPLUS_BAR_HEIGHT}px;
+                margin:0;
+                padding:0;
+                border:none;
+                background:var(--bar);
+                color:var(--bar-text);
+                font-size:8px;
+                font-weight:normal;
+                line-height:10px;
+                letter-spacing:.5px;
+                white-space:nowrap;
+                overflow:hidden;
+                transition:background .2s ease;
+            }
+
+            .sfplus-bar-credit {
+                position:absolute;
+                left:8px;
+                top:0;
+                height:${SFPLUS_BAR_HEIGHT}px;
+                line-height:${SFPLUS_BAR_HEIGHT}px;
+                font-size:8px;
+                letter-spacing:.3px;
+                pointer-events:none;
+            }
+
+            .sfplus-bar-title {
+                position:absolute;
+                left:50%;
+                top:0;
+                transform:translateX(-50%);
+                height:${SFPLUS_BAR_HEIGHT}px;
+                line-height:${SFPLUS_BAR_HEIGHT}px;
+                pointer-events:none;
+            }
+
+            #sfplus-bar:hover,
+            #sfplus-bar:focus-visible {
+                background:var(--bar-hover);
+            }
+
+            #sfplus-bar:focus-visible {
+                outline:2px solid var(--accent);
+                outline-offset:1px;
+            }
+
+            #sfplus-panel {
+                position:absolute;
+                top:${SFPLUS_BAR_HEIGHT}px;
+                right:15px;
+                width:320px;
+                max-width:calc(100vw - 30px);
+                max-height:calc(100vh - 60px);
+                overflow:auto;
+                padding:18px;
+                background:var(--panel);
+                border:1px solid var(--border);
+                border-top:none;
+                border-radius:0 0 8px 8px;
+                box-shadow:0 5px 20px rgba(0,0,0,.2);
+                color:var(--text);
+                font-size:12px;
+                line-height:1.5;
+                transition:width .18s ease;
+            }
+
+            #sfplus-panel.sfplus-html-open {
+                width:620px;
+            }
+
+            .sfplus-header {
+                display:flex;
+                justify-content:space-between;
+                align-items:center;
+                margin-bottom:14px;
+                padding-bottom:10px;
+                border-bottom:1px solid var(--border);
+            }
+
+            .sfplus-title {
+                font-size:15px;
+                font-weight:bold;
+            }
+
+            .sfplus-close {
+                background:transparent;
+                border:none;
+                color:var(--muted);
+                font-size:20px;
+                padding:0 4px;
+            }
+
+            .sfplus-space {
+                padding:10px;
+                margin-bottom:12px;
+                background:var(--surface);
+                border:1px solid var(--border);
+                border-radius:5px;
+            }
+
+            .sfplus-space-title {
+                font-weight:bold;
+                margin-bottom:4px;
+            }
+
+            #sfplus-space-description,
+            #sfplus-access-description {
+                color:var(--muted);
+                font-size:11px;
+            }
+
+            #sfplus-access-description {
+                margin-top:5px;
+                color:var(--text);
+            }
+
+            #sfplus-retry-access {
+                background:transparent;
+                color:var(--muted);
+                border:none;
+                text-decoration:underline;
+                padding:4px 0 0;
+                font-size:10px;
+            }
+
+            .sfplus-options,
+            .sfplus-layer-options,
+            .sfplus-community-buttons {
+                display:grid;
+                grid-template-columns:repeat(2,1fr);
+                gap:7px;
+                margin-bottom:12px;
+            }
+
+            .sfplus-option,
+            .sfplus-layer-button,
+            .sfplus-button {
+                padding:8px 5px;
+                background:var(--button);
+                color:var(--text);
+                border:1px solid var(--border);
+                border-radius:5px;
+                font-size:12px;
+            }
+
+            .sfplus-option {
+                min-height:46px;
+            }
+
+            .sfplus-option:hover:not(:disabled),
+            .sfplus-layer-button:hover:not(:disabled),
+            .sfplus-button:hover:not(:disabled) {
+                background:var(--button-hover);
+            }
+
+            .sfplus-option.active,
+            .sfplus-layer-button.active {
+                border-color:var(--accent);
+                box-shadow:inset 0 0 0 1px var(--accent);
+            }
+
+            #sfplus-option-reset {
+                grid-column:1/-1;
+                min-height:30px;
+            }
+
+            .sfplus-editor {
+                margin-bottom:12px;
+                padding:12px;
+                background:var(--surface);
+                border:1px solid var(--border);
+                border-radius:5px;
+            }
+
+            label {
+                display:block;
+                margin-bottom:6px;
+                font-weight:bold;
+            }
+
+            input[type="url"],
+            input[type="text"],
+            select {
+                display:block;
+                width:100%;
+                min-height:32px;
+                padding:6px 9px;
+                background:var(--input);
+                color:var(--text);
+                border:1px solid var(--border);
+                border-radius:4px;
+                font-size:12px;
+            }
+
+            input:focus,
+            textarea:focus,
+            select:focus {
+                outline:1px solid var(--accent);
+            }
+
+            .sfplus-colors {
+                display:flex;
+                align-items:center;
+                gap:7px;
+                flex-wrap:wrap;
+                margin-bottom:10px;
+            }
+
+            .sfplus-swatch {
+                width:26px;
+                height:26px;
+                padding:0;
+                border:1px solid var(--border);
+                border-radius:4px;
+            }
+
+            .sfplus-swatch:hover {
+                outline:2px solid var(--accent);
+                outline-offset:2px;
+            }
+
+            input[type="color"] {
+                width:28px;
+                height:28px;
+                padding:0;
+                border:none;
+                background:transparent;
+                cursor:pointer;
+            }
+
+            #sfplus-html {
+                display:block;
+                width:100%;
+                height:340px;
+                min-height:160px;
+                max-height:60vh;
+                resize:vertical;
+                margin:0;
+                padding:12px;
+                background:var(--input);
+                color:var(--text);
+                border:1px solid var(--border);
+                border-radius:4px;
+                font-family:Consolas,Monaco,monospace;
+                font-size:12px;
+                line-height:1.6;
+                white-space:pre;
+                overflow:auto;
+                tab-size:4;
+            }
+
+            #sfplus-layer-description {
+                margin-bottom:10px;
+                color:var(--muted);
+                font-size:11px;
+            }
+
+            .sfplus-button {
+                display:block;
+                width:100%;
+                margin-top:10px;
+                padding:8px;
+            }
+
+            .sfplus-note {
+                margin-top:7px;
+                color:var(--muted);
+                font-size:10px;
+            }
+
+            #sfplus-message,
+            #sfplus-community-message {
+                margin-top:8px;
+                font-size:11px;
+                color:var(--text);
+                overflow-wrap:anywhere;
+            }
+
+            #sfplus-message:empty,
+            #sfplus-community-message:empty {
+                display:none;
+            }
+
+            .sfplus-community {
+                margin-top:14px;
+                padding-top:12px;
+                border-top:1px solid var(--border);
+            }
+
+            #sfplus-publish {
+                width:100%;
+                min-height:36px;
+                margin:0 0 9px;
+                background:var(--publish);
+                color:var(--publish-text);
+                border:1px solid var(--accent);
+                font-weight:bold;
+            }
+
+            #sfplus-publish:hover:not(:disabled) {
+                background:var(--publish-hover);
+            }
+
+            #sfplus-community-details {
+                margin-top:5px;
+            }
+
+            #sfplus-community-summary {
+                padding:5px 0;
+                color:var(--muted);
+                font-size:11px;
+                cursor:pointer;
+                user-select:none;
+            }
+
+            #sfplus-community-summary:hover {
+                color:var(--text);
+            }
+
+            #sfplus-community-details[open] >
+            #sfplus-community-summary {
+                margin-bottom:8px;
+            }
+
+            .sfplus-community-content {
+                padding:10px;
+                background:var(--surface);
+                border:1px solid var(--border);
+                border-radius:5px;
+            }
+
+            #sfplus-community-status,
+            #sfplus-account-status {
+                padding:9px;
+                margin-bottom:8px;
+                background:var(--panel);
+                border:1px solid var(--border);
+                border-radius:4px;
+                font-size:11px;
+            }
+
+            #sfplus-challenge-box {
+                margin:10px 0;
+                padding:10px;
+                border:1px solid var(--border);
+                border-radius:4px;
+                background:var(--panel);
+            }
+
+            #sfplus-challenge {
+                font-family:Consolas,monospace;
+                font-size:11px;
+                margin:8px 0;
+            }
+
+            #sfplus-copy-code {
+                background:var(--publish);
+                color:var(--publish-text);
+                border-color:var(--accent);
+            }
+
+            #sfplus-copy-code:hover:not(:disabled) {
+                background:var(--publish-hover);
+            }
+
+            #sfplus-copy-plain {
+                display:block;
+                width:100%;
+                background:transparent;
+                border:none;
+                color:var(--muted);
+                text-decoration:underline;
+                font-size:10px;
+                margin-top:6px;
+                padding:3px;
+            }
+
+            .sfplus-community-buttons {
+                margin:7px 0;
+            }
+
+            .sfplus-community-buttons .sfplus-button {
+                margin-top:0;
+            }
+
+            .sfplus-secondary {
+                display:flex;
+                justify-content:space-between;
+                gap:8px;
+                margin:10px 0 12px;
+            }
+
+            .sfplus-secondary button {
+                padding:2px 0;
+                background:transparent;
+                border:none;
+                color:var(--muted);
+                font-size:10px;
+            }
+
+            .sfplus-secondary button:hover {
+                color:var(--text);
+                text-decoration:underline;
+            }
+
+            .sfplus-footer {
+                padding-top:8px;
+                border-top:1px solid var(--border);
+                font-size:10px;
+                color:var(--muted);
+                text-align:center;
+            }
+
+        </style>
+
+        <button id="sfplus-bar"
+            type="button"
+            aria-controls="sfplus-panel"
+            aria-expanded="false">
+
+            <span class="sfplus-bar-credit">
+                mod par Eowine
+            </span>
+
+            <span class="sfplus-bar-title">
+                SF+ : Personnalisation
+            </span>
+        </button>
+
+        <section id="sfplus-panel" hidden>
+
+            <div class="sfplus-header">
+                <span class="sfplus-title">
+                    SF+ — Personnalisation
+                </span>
+
+                <button type="button"
+                    class="sfplus-close"
+                    id="sfplus-close"
+                    aria-label="Fermer">×</button>
+            </div>
+
+            <div class="sfplus-space">
+
+                <div class="sfplus-space-title">
+                    Espace actuel
+                </div>
+
+                <div id="sfplus-space-description"></div>
+                <div id="sfplus-access-description"></div>
+
+                <button id="sfplus-retry-access"
+                    type="button" hidden>
+                    Vérifier à nouveau mes droits
+                </button>
+
+            </div>
+
+            <div class="sfplus-options">
+
+                <button class="sfplus-option"
+                    id="sfplus-option-image">
+                    Charger une image
+                </button>
+
+                <button class="sfplus-option"
+                    id="sfplus-option-color">
+                    Changer la couleur
+                </button>
+
+                <button class="sfplus-option"
+                    id="sfplus-option-html">
+                    HTML / CSS / JS
+                </button>
+
+                <button class="sfplus-option"
+                    id="sfplus-option-dark"
+                    aria-pressed="false">
+                    Mode Sombre
+                </button>
+
+                <button class="sfplus-option"
+                    id="sfplus-option-reset">
+                    Fond original
+                </button>
+
+            </div>
+
+            <div class="sfplus-editor"
+                id="sfplus-editor-image" hidden>
+
+                <label for="sfplus-image">
+                    Image de fond de cet espace
+                </label>
+
+                <input type="url"
+                    id="sfplus-image"
+                    placeholder="https://..."
+                    autocomplete="off">
+
+                <div class="sfplus-note">
+                    Adresse HTTPS d'une image hébergée.
+                </div>
+
+                <button class="sfplus-button"
+                    id="sfplus-save-image">
+                    Appliquer l'image
+                </button>
+
+            </div>
+
+            <div class="sfplus-editor"
+                id="sfplus-editor-color" hidden>
+
+                <label for="sfplus-color">
+                    Couleur de fond de cet espace
+                </label>
+
+                <div class="sfplus-colors">
+
+                    ${[
+                        ['#030303','Noir'],
+                        ['#454545','Anthracite'],
+                        ['#dedbd3','Lin'],
+                        ['#d1ddcb','Sauge'],
+                        ['#cbd8e5','Bleu'],
+                        ['#e6d1b6','Sable'],
+                        ['#ffffff','Blanc']
+                    ].map(([color,name]) => `
+                        <button class="sfplus-swatch"
+                            data-color="${color}"
+                            title="${name}"
+                            aria-label="${name}"
+                            style="background:${color}">
+                        </button>
+                    `).join('')}
+
+                    <input type="color"
+                        id="sfplus-picker"
+                        title="Couleur personnalisée">
+                </div>
+
+                <input type="text"
+                    id="sfplus-color"
+                    placeholder="#RRGGBB"
+                    maxlength="7"
+                    autocomplete="off">
+
+                <button class="sfplus-button"
+                    id="sfplus-save-color">
+                    Appliquer la couleur
+                </button>
+
+            </div>
+
+            <div class="sfplus-editor"
+                id="sfplus-editor-html" hidden>
+
+                <label>Position du décor</label>
+
+                <div class="sfplus-layer-options">
+
+                    <button class="sfplus-layer-button active"
+                        id="sfplus-layer-background"
+                        aria-pressed="true">
+                        Arrière-plan
+                    </button>
+
+                    <button class="sfplus-layer-button"
+                        id="sfplus-layer-overlay"
+                        aria-pressed="false">
+                        Premier plan
+                    </button>
+
+                </div>
+
+                <div id="sfplus-layer-description"></div>
+
+                <label for="sfplus-html">
+                    Code HTML / CSS / JS
+                </label>
+
+                <textarea id="sfplus-html"
+                    spellcheck="false"
+                    autocomplete="off"
+                    autocorrect="off"
+                    autocapitalize="off"
+                    wrap="off"></textarea>
+
+                <div class="sfplus-note">
+                    Les deux calques sont indépendants.
+                    JavaScript intégré autorisé.
+                    Scripts externes interdits.
+                    Utilise uniquement du code de confiance.
+                </div>
+
+                <button class="sfplus-button"
+                    id="sfplus-save-html">
+                    Appliquer le code
+                </button>
+
+            </div>
+
+            <div id="sfplus-message" role="status"></div>
+
+            <section class="sfplus-community">
+
+                <div id="sfplus-publication-buttons" hidden>
+
+                    <button class="sfplus-button"
+                        id="sfplus-publish">
+                        Publier cet espace
+                    </button>
+
+                </div>
+
+                <details id="sfplus-community-details">
+
+                    <summary id="sfplus-community-summary">
+                        Communauté SF+
+                    </summary>
+
+                    <div class="sfplus-community-content">
+
+                        <div id="sfplus-account-status"></div>
+
+                        <button class="sfplus-button"
+                            id="sfplus-request-verification">
+                            Vérifier mon compte
+                        </button>
+
+                        <div id="sfplus-challenge-box" hidden>
+
+                            <strong>Vérification de ton compte</strong>
+
+                            <div style="margin-top:7px">
+                                Copie le code ci-dessous,
+                                colle-le dans ta présentation
+                                SailorFuku et enregistre-la.
+                            </div>
+
+                            <input type="text"
+                                id="sfplus-challenge"
+                                readonly>
+
+                            <button class="sfplus-button"
+                                id="sfplus-copy-code">
+                                Copier mon code en blanc
+                            </button>
+
+                            <button id="sfplus-copy-plain">
+                                Copier en texte simple
+                            </button>
+
+                            <div class="sfplus-note">
+                                Aucun besoin de connaître le HTML.
+                                Colle le code dans ton éditeur
+                                habituel de présentation.
+
+                                Le code est mis en forme en blanc
+                                pour rester discret sur un fond clair.
+                                Il est valable 15 minutes.
+                            </div>
+
+                            <button class="sfplus-button"
+                                id="sfplus-confirm-verification">
+                                J'ai enregistré mon code
+                            </button>
+
+                        </div>
+
+                        <div style="
+                            margin-top:12px;
+                            padding-top:10px;
+                            border-top:1px solid var(--border);
+                        ">
+
+                            <label for="sfplus-community-mode">
+                                Affichage des créations
+                            </label>
+
+                            <select id="sfplus-community-mode">
+
+                                <option value="full">
+                                    Personnalisation complète
+                                </option>
+
+                                <option value="simple">
+                                    Sans JavaScript communautaire
+                                </option>
+
+                                <option value="off">
+                                    Désactiver la communauté
+                                </option>
+
+                            </select>
+
+                            <div class="sfplus-note">
+                                Le mode complet exécute les
+                                animations JavaScript publiées
+                                par les autres Sailors dans
+                                des cadres isolés.
+                            </div>
+
+                        </div>
+
+                        <div id="sfplus-community-status"
+                            style="margin-top:10px"></div>
+
+                        <button class="sfplus-button"
+                            id="sfplus-unpublish" hidden>
+                            Retirer ma publication
+                        </button>
+
+                        <div class="sfplus-community-buttons">
+
+                            <button class="sfplus-button"
+                                id="sfplus-test-server">
+                                Tester le serveur
+                            </button>
+
+                            <button class="sfplus-button"
+                                id="sfplus-refresh-public">
+                                Actualiser le décor
+                            </button>
+
+                        </div>
+
+                        <div class="sfplus-secondary">
+
+                            <button id="sfplus-check-session"
+                                hidden>
+                                Vérifier ma session
+                            </button>
+
+                            <button id="sfplus-disconnect"
+                                hidden>
+                                Déconnecter SF+
+                            </button>
+
+                        </div>
+
+                    </div>
+
+                </details>
+
+                <div id="sfplus-community-message"
+                    role="status"></div>
+
+            </section>
+
+            <div class="sfplus-secondary">
+
+                <button id="sfplus-toggle-backgrounds">
+                    Suspendre les fonds
+                </button>
+
+                <button id="sfplus-reset-all">
+                    Tout restaurer
+                </button>
+
+            </div>
+
+            <div class="sfplus-footer">
+                SF+ Communautaire — V.0.5.2
+            </div>
+
+        </section>
+    `;
+
+    document.documentElement.appendChild(host);
+
+    const get = id => shadow.getElementById(id);
+
+    const bar = get('sfplus-bar');
+    const panel = get('sfplus-panel');
+
+    const imageInput = get('sfplus-image');
+    const colorInput = get('sfplus-color');
+    const colorPicker = get('sfplus-picker');
+    const htmlInput = get('sfplus-html');
+
+    const imageOption = get('sfplus-option-image');
+    const colorOption = get('sfplus-option-color');
+    const htmlOption = get('sfplus-option-html');
+    const darkOption = get('sfplus-option-dark');
+    const resetOption = get('sfplus-option-reset');
+
+    const imageEditor = get('sfplus-editor-image');
+    const colorEditor = get('sfplus-editor-color');
+    const htmlEditor = get('sfplus-editor-html');
+
+    const backgroundLayerButton =
+        get('sfplus-layer-background');
+
+    const overlayLayerButton =
+        get('sfplus-layer-overlay');
+
+    const layerDescription =
+        get('sfplus-layer-description');
+
+    const message = get('sfplus-message');
+
+    const spaceDescription =
+        get('sfplus-space-description');
+
+    const accessDescription =
+        get('sfplus-access-description');
+
+    const retryAccess =
+        get('sfplus-retry-access');
+
+    const toggleBackgroundsButton =
+        get('sfplus-toggle-backgrounds');
+
+    const communityMessage =
+        get('sfplus-community-message');
+
+    const communityMode =
+        get('sfplus-community-mode');
+
+    const challengeInput =
+        get('sfplus-challenge');
+
+    const communityDetails =
+        get('sfplus-community-details');
+
+    const communitySummary =
+        get('sfplus-community-summary');
+
+    // =====================================================
+    // ACTUALISATION DE L'INTERFACE
+    // =====================================================
+
+    function refreshSpace() {
+        const space = getCurrentSpace();
+        const viewed = getViewedSpace();
+        const authorized = canCustomizeSpace(space);
+
+        [
+            imageOption,
+            colorOption,
+            htmlOption,
+            darkOption,
+            resetOption,
+            get('sfplus-save-image'),
+            get('sfplus-save-color'),
+            get('sfplus-save-html')
+        ].forEach(button => {
+            button.disabled = !authorized;
+        });
+
+        retryAccess.hidden = true;
+        accessDescription.textContent = '';
+
+        if (!viewed) {
+            spaceDescription.textContent =
+                'Apparence originale de SailorFuku.';
+
+            accessDescription.textContent =
+                'Cet espace ne peut pas être personnalisé.';
+
+            return;
+        }
+
+        if (viewed.home) {
+            spaceDescription.textContent =
+                'Mon accueil — lié à mon profil';
+
+        } else if (viewed.activity) {
+            spaceDescription.textContent =
+                'Mon activité — liée à mon profil';
+
+        } else if (viewed.type === 'sailor') {
+            spaceDescription.textContent =
+                space
+                    ? 'Mon profil — accueil et activité inclus'
+                    : 'Profil communautaire n°' + viewed.id;
+
+        } else {
+            spaceDescription.textContent =
+                'Club n°' + viewed.id;
+        }
+
+        if (!space) {
+            accessDescription.textContent =
+                'Consultation uniquement.';
+
+        } else if (space.type === 'sailor') {
+            accessDescription.textContent =
+                'Profil personnel reconnu.';
+
+        } else {
+            switch (clubAccess.status) {
+
+                case 'pending':
+                    accessDescription.textContent =
+                        'Vérification de la présidence…';
+                    break;
+
+                case 'allowed':
+                    accessDescription.textContent =
+                        'Présidence reconnue par SailorFuku.';
+                    break;
+
+                case 'denied':
+                    accessDescription.textContent =
+                        'Personnalisation réservée à la présidence.';
+                    retryAccess.hidden = false;
+                    break;
+
+                case 'error':
+                    accessDescription.textContent =
+                        'Vérification impossible. Accès verrouillé.';
+                    retryAccess.hidden = false;
+                    break;
+
+                default:
+                    accessDescription.textContent =
+                        'Droits non vérifiés.';
+                    retryAccess.hidden = false;
+            }
+        }
+
+        const config = getDisplayConfiguration();
+
+        if (config.darkMode) {
+            spaceDescription.textContent +=
+                ' — Mode Sombre';
+        }
+
+        if (config.enabled && config.useHTML) {
+            spaceDescription.textContent +=
+                ' — Décor actif';
+        }
+
+        if (config.enabled && config.useOverlay) {
+            spaceDescription.textContent +=
+                ' — Animation active';
+        }
+    }
+
+    function refreshDarkOption() {
+        const dark = isDarkSpace();
+
+        darkOption.classList.toggle('active', dark);
+
+        darkOption.setAttribute(
+            'aria-pressed',
+            String(dark)
+        );
+
+        darkOption.title = dark
+            ? 'Désactiver le Mode Sombre'
+            : 'Activer le Mode Sombre';
+    }
+
+    // =====================================================
+    // MENU COMMUNAUTAIRE RÉTRACTABLE
+    // =====================================================
+
+    function refreshCommunity() {
+        const id = getConnectedSailorId();
+        const session = getSession(id);
+
+        const verified = hasVerifiedSession(id);
+
+        const challengeActive =
+            !!session?.code &&
+            !session.verified &&
+            session.challengeExpiration > Date.now();
+
+        const identity =
+            (id || '') + '|' + String(verified);
+
+        if (identity !== lastCommunityIdentity) {
+
+            lastCommunityIdentity = identity;
+
+            communityDetails.open = !verified;
+        }
+
+        communitySummary.textContent = verified
+            ? 'Compte vérifié · Options communautaires'
+            : 'Communauté SF+ — Vérification';
+
+        communityMode.value = settings.communityMode;
+
+        get('sfplus-account-status').textContent =
+            !id
+                ? 'Compte SailorFuku non connecté.'
+                : verified
+                    ? 'Session SF+ locale enregistrée.'
+                    : 'Compte SF+ non vérifié.';
+
+        get('sfplus-request-verification').hidden =
+            verified || challengeActive;
+
+        get('sfplus-request-verification').disabled =
+            !id || communityBusy;
+
+        get('sfplus-challenge-box').hidden =
+            !challengeActive;
+
+        challengeInput.value =
+            challengeActive ? session.code : '';
+
+        const canPublish =
+            verified && canCustomizeSpace();
+
+        get('sfplus-publication-buttons').hidden =
+            !canPublish;
+
+        get('sfplus-unpublish').hidden =
+            !canPublish;
+
+        get('sfplus-check-session').hidden =
+            !verified;
+
+        get('sfplus-disconnect').hidden =
+            !session;
+
+        [
+            'sfplus-confirm-verification',
+            'sfplus-copy-code',
+            'sfplus-copy-plain',
+            'sfplus-publish',
+            'sfplus-unpublish',
+            'sfplus-test-server',
+            'sfplus-refresh-public',
+            'sfplus-check-session',
+            'sfplus-disconnect'
+        ].forEach(id => {
+            get(id).disabled = communityBusy;
+        });
+
+        let text = '';
+
+        if (settings.communityMode === 'off') {
+            text = 'Décors communautaires désactivés.';
+
+        } else if (!getViewedSpace()) {
+            text = 'Aucun espace communautaire ici.';
+
+        } else {
+
+            switch (publicStatus) {
+
+                case 'pending':
+                    text =
+                        'Recherche d’une création publiée…';
+                    break;
+
+                case 'published':
+                    text =
+                        'Une personnalisation publique est disponible.';
+                    break;
+
+                case 'empty':
+                    text =
+                        'Aucune personnalisation publiée.';
+                    break;
+
+                case 'error':
+                    text =
+                        'Serveur communautaire inaccessible.';
+                    break;
+
+                default:
+                    text = 'Communauté SF+';
+            }
+
+        }
+
+        if (
+            publicStatus === 'published' &&
+            isPersonalSpace()
+        ) {
+            text += ' Ton aperçu local reste prioritaire.';
+        }
+
+        get('sfplus-community-status').textContent = text;
+    }
+
+    // =====================================================
+    // GESTION DES ÉDITEURS
+    // =====================================================
+
+    function getSavedLayerCode() {
+        const background = getSpaceBackground();
+
+        return currentHTMLPosition === 'overlay'
+            ? background.overlayHTML
+            : background.html;
+    }
+
+    function refreshHTMLPosition() {
+        const overlay =
+            currentHTMLPosition === 'overlay';
+
+        backgroundLayerButton.classList.toggle(
+            'active',
+            !overlay
+        );
+
+        overlayLayerButton.classList.toggle(
+            'active',
+            overlay
+        );
+
+        backgroundLayerButton.setAttribute(
+            'aria-pressed',
+            String(!overlay)
+        );
+
+        overlayLayerButton.setAttribute(
+            'aria-pressed',
+            String(overlay)
+        );
+
+        htmlInput.value = getSavedLayerCode();
+
+        layerDescription.textContent = overlay
+            ? 'Devant toute la page, hub compris.'
+            : 'Derrière les contenus de SailorFuku.';
+    }
+
+    function changeHTMLPosition(position) {
+        if (position === currentHTMLPosition) return;
+
+        if (htmlInput.value !== getSavedLayerCode()) {
+
+            if (!confirm(
+                'Changer de calque sans enregistrer le code actuel ?'
+            )) return;
+        }
+
+        currentHTMLPosition = position;
+
+        refreshHTMLPosition();
+        htmlInput.focus();
+    }
+
+    function closeEditors() {
+        imageEditor.hidden = true;
+        colorEditor.hidden = true;
+        htmlEditor.hidden = true;
+
+        imageOption.classList.remove('active');
+        colorOption.classList.remove('active');
+        htmlOption.classList.remove('active');
+
+        panel.classList.remove('sfplus-html-open');
+    }
+
+    function refreshPanel() {
+        const background = getSpaceBackground();
+
+        imageInput.value = background.image;
+        colorInput.value = background.color;
+        colorPicker.value = background.color || '#dedbd3';
+
+        refreshHTMLPosition();
+
+        toggleBackgroundsButton.textContent =
+            settings.enabled
+                ? 'Suspendre les fonds'
+                : 'Réactiver les fonds';
+
+        refreshSpace();
+        refreshDarkOption();
+        refreshCommunity();
+    }
+
+    function openPanel() {
+        refreshPanel();
+        closeEditors();
+
+        if (hasVerifiedSession()) {
+            communityDetails.open = false;
+        }
+
+        panel.hidden = false;
+
+        bar.setAttribute(
+            'aria-expanded',
+            'true'
+        );
+    }
+
+    function closePanel(restoreFocus = false) {
+        panel.hidden = true;
+        closeEditors();
+
+        bar.setAttribute(
+            'aria-expanded',
+            'false'
+        );
+
+        if (restoreFocus) bar.focus();
+    }
+
+    bar.addEventListener('click', () => {
+        if (panel.hidden) {
+            openPanel();
+        } else {
+            closePanel();
+        }
+    });
+
+    get('sfplus-close').addEventListener(
+        'click',
+        () => closePanel(true)
+    );
+
+    document.addEventListener('click', event => {
+        if (!event.composedPath().includes(host)) {
+            closePanel();
+        }
+    });
+
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !panel.hidden) {
+            closePanel(true);
+        }
+    });
+
+    retryAccess.addEventListener('click', async () => {
+        await verifyCurrentClub();
+        refreshPanel();
+    });
+
+    backgroundLayerButton.addEventListener(
+        'click',
+        () => changeHTMLPosition('background')
+    );
+
+    overlayLayerButton.addEventListener(
+        'click',
+        () => changeHTMLPosition('overlay')
+    );
+
+    imageOption.addEventListener('click', () => {
+        if (!canCustomizeSpace()) return;
+
+        const wasOpen = !imageEditor.hidden;
+
+        closeEditors();
+
+        if (wasOpen) return;
+
+        imageInput.value = getSpaceBackground().image;
+
+        imageEditor.hidden = false;
+        imageOption.classList.add('active');
+
+        imageInput.focus();
+    });
+
+    colorOption.addEventListener('click', () => {
+        if (!canCustomizeSpace()) return;
+
+        const wasOpen = !colorEditor.hidden;
+
+        closeEditors();
+
+        if (wasOpen) return;
+
+        const background = getSpaceBackground();
+
+        colorInput.value = background.color;
+        colorPicker.value = background.color || '#dedbd3';
+
+        colorEditor.hidden = false;
+        colorOption.classList.add('active');
+    });
+
+    htmlOption.addEventListener('click', () => {
+        if (!canCustomizeSpace()) return;
+
+        const wasOpen = !htmlEditor.hidden;
+
+        closeEditors();
+
+        if (wasOpen) return;
+
+        refreshHTMLPosition();
+
+        htmlEditor.hidden = false;
+        htmlOption.classList.add('active');
+        panel.classList.add('sfplus-html-open');
+
+        htmlInput.focus();
+    });
+
+    shadow.querySelectorAll('.sfplus-swatch')
+        .forEach(button => {
+
+            button.addEventListener('click', () => {
+                const color = button.dataset.color;
+
+                colorInput.value = color;
+                colorPicker.value = color;
+            });
+
+        });
+
+    colorPicker.addEventListener('input', () => {
+        colorInput.value = colorPicker.value;
+    });
+
+    colorInput.addEventListener('input', () => {
+        if (validateColor(colorInput.value)) {
+            colorPicker.value = colorInput.value;
+        }
+    });
+
+    // =====================================================
+    // ENREGISTREMENT LOCAL
+    // =====================================================
+
+    function finishLocalSave(text) {
+        settings.enabled = true;
+
+        saveSettings();
+        applyAppearance();
+        refreshPanel();
+        closeEditors();
+
+        message.textContent = text;
+    }
+
+    async function saveImage(value) {
+        const space = getCurrentSpace();
+
+        if (!canCustomizeSpace(space)) return false;
+
+        const image = value.trim();
+
+        const validImage = image
+            ? validateImageURL(image)
+            : '';
+
+        if (image && !validImage) {
+            message.textContent = 'Adresse HTTPS invalide.';
+            return false;
+        }
+
+        if (!await authorizeLocalSpace(space)) return false;
+
+        settings.backgrounds[space.key] = {
+            ...getSpaceBackground(space),
+            image: validImage
+        };
+
+        finishLocalSave(
+            'Image enregistrée. Décors conservés.'
+        );
+
+        return true;
+    }
+
+    async function saveColor(value) {
+        const space = getCurrentSpace();
+
+        if (!canCustomizeSpace(space)) return false;
+
+        const color = value.trim();
+
+        if (!validateColor(color)) {
+            message.textContent =
+                'Couleur invalide. Exemple : #454545.';
+            return false;
+        }
+
+        if (!await authorizeLocalSpace(space)) return false;
+
+        settings.backgrounds[space.key] = {
+            ...getSpaceBackground(space),
+            image: '',
+            color
+        };
+
+        finishLocalSave(
+            'Couleur enregistrée. Décors conservés.'
+        );
+
+        return true;
+    }
+
+    async function saveHTML(value) {
+        const space = getCurrentSpace();
+
+        if (!canCustomizeSpace(space)) return false;
+
+        const html = String(value);
+
+        const overlay =
+            currentHTMLPosition === 'overlay';
+
+        if (!await authorizeLocalSpace(space)) return false;
+
+        const background = getSpaceBackground(space);
+
+        if (overlay) {
+
+            settings.backgrounds[space.key] = {
+                ...background,
+                overlayHTML: html,
+                useOverlay: html.trim() !== ''
+            };
+
+        } else {
+
+            settings.backgrounds[space.key] = {
+                ...background,
+                html,
+                useHTML: html.trim() !== ''
+            };
+
+        }
+
+        finishLocalSave(
+            html.trim()
+                ? overlay
+                    ? 'Animation de premier plan enregistrée.'
+                    : 'Décor d’arrière-plan enregistré.'
+                : overlay
+                    ? 'Animation supprimée. Fond conservé.'
+                    : 'Décor supprimé. Fond conservé.'
+        );
+
+        return true;
+    }
+
+    get('sfplus-save-image').addEventListener(
+        'click',
+        () => saveImage(imageInput.value)
+    );
+
+    get('sfplus-save-color').addEventListener(
+        'click',
+        () => saveColor(colorInput.value)
+    );
+
+    get('sfplus-save-html').addEventListener(
+        'click',
+        () => saveHTML(htmlInput.value)
+    );
+
+    imageInput.addEventListener('keydown', event => {
+
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            saveImage(imageInput.value);
+        }
+
+    });
+
+    colorInput.addEventListener('keydown', event => {
+
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            saveColor(colorInput.value);
+        }
+
+    });
+
+    htmlInput.addEventListener('keydown', event => {
+
+        if (event.key === 'Tab') {
+            event.preventDefault();
+
+            htmlInput.setRangeText(
+                '    ',
+                htmlInput.selectionStart,
+                htmlInput.selectionEnd,
+                'end'
+            );
+        }
+
+        if (
+            event.key === 'Enter' &&
+            (event.ctrlKey || event.metaKey)
+        ) {
+            event.preventDefault();
+            saveHTML(htmlInput.value);
+        }
+
+    });
+
+    // =====================================================
+    // MODE SOMBRE
+    // =====================================================
+
+    async function toggleDarkMode() {
+        const space = getCurrentSpace();
+
+        if (!canCustomizeSpace(space)) return;
+
+        const wasDark = isDarkSpace(space);
+
+        if (!await authorizeLocalSpace(space)) return;
+
+        if (wasDark) {
+
+            settings.darkSpaces =
+                settings.darkSpaces.filter(
+                    key => key !== space.key
+                );
+
+        } else {
+
+            if (!settings.darkSpaces.includes(space.key)) {
+                settings.darkSpaces.push(space.key);
+            }
+
+        }
+
+        saveSettings();
+        applyAppearance();
+        refreshPanel();
+        closeEditors();
+
+        message.textContent = isDarkSpace(space)
+            ? 'Mode Sombre activé. Décors conservés.'
+            : 'Mode Sombre désactivé. Décors conservés.';
+    }
+
+    darkOption.addEventListener(
+        'click',
+        toggleDarkMode
+    );
+
+    // =====================================================
+    // FOND ORIGINAL
+    // IMAGE ET COULEUR UNIQUEMENT
+    // =====================================================
+
+    async function resetAppearance() {
+        const space = getCurrentSpace();
+
+        if (!canCustomizeSpace(space)) return;
+
+        if (!await authorizeLocalSpace(space)) return;
+
+        const background = getSpaceBackground(space);
+
+        settings.backgrounds[space.key] = {
+            ...background,
+
+            image: '',
+            color: ''
+        };
+
+        saveSettings();
+        applyAppearance();
+        refreshPanel();
+        closeEditors();
+
+        message.textContent =
+            'Fond original restauré. Tes deux décors et le Mode Sombre sont conservés.';
+    }
+
+    resetOption.addEventListener(
+        'click',
+        resetAppearance
+    );
+
+    // =====================================================
+    // TOUT RESTAURER
+    // =====================================================
+
+    function resetAllAppearances() {
+        if (!confirm(
+            'Effacer tous les fonds, tous les codes HTML/CSS/JS et désactiver le Mode Sombre dans tous tes espaces locaux ? Les publications communautaires ne seront pas supprimées.'
+        )) return;
+
+        verificationSequence++;
+
+        settings = {
+            ...DEFAULTS,
+            targets: [],
+            backgrounds: {},
+            darkSpaces: [],
+            migrated030: true,
+            migrated031: true,
+            communityMode: settings.communityMode
+        };
+
+        currentHTMLPosition = 'background';
+
+        saveSettings();
+        applyAppearance();
+        refreshPanel();
+        closeEditors();
+
+        message.textContent =
+            'Toutes les personnalisations locales ont été effacées.';
+
+        if (getCurrentSpace()?.type === 'club') {
+            verifyCurrentClub();
+        }
+    }
+
+    get('sfplus-reset-all').addEventListener(
+        'click',
+        resetAllAppearances
+    );
+
+    function toggleAppearance() {
+        settings.enabled = !settings.enabled;
+
+        saveSettings();
+        applyAppearance();
+        refreshPanel();
+        closeEditors();
+
+        message.textContent = settings.enabled
+            ? 'Fonds et décors locaux réactivés.'
+            : 'Fonds et décors locaux suspendus.';
+    }
+
+    toggleBackgroundsButton.addEventListener(
+        'click',
+        toggleAppearance
+    );
+
+    // =====================================================
+    // COMMANDES COMMUNAUTAIRES
+    // =====================================================
+
+    communityMode.addEventListener('change', () => {
+        const mode = communityMode.value;
+
+        if (!['full','simple','off'].includes(mode)) return;
+
+        if (
+            mode === 'full' &&
+            settings.communityMode !== 'full' &&
+            !confirm(
+                'Autoriser les animations JavaScript des autres Sailors ? Elles seront exécutées dans des cadres isolés, mais peuvent consommer des ressources ou charger des images externes.'
+            )
+        ) {
+            communityMode.value = settings.communityMode;
+            return;
+        }
+
+        settings.communityMode = mode;
+
+        saveSettings();
+        refreshPublicCreation();
+    });
+
+    get('sfplus-request-verification').addEventListener(
+        'click',
+        requestVerification
+    );
+
+    get('sfplus-confirm-verification').addEventListener(
+        'click',
+        verifyCommunityAccount
+    );
+
+    get('sfplus-copy-code').addEventListener(
+        'click',
+        () => copyVerificationCode(true)
+    );
+
+    get('sfplus-copy-plain').addEventListener(
+        'click',
+        () => copyVerificationCode(false)
+    );
+
+    challengeInput.addEventListener('click', () => {
+        challengeInput.select();
+    });
+
+    get('sfplus-publish').addEventListener(
+        'click',
+        publishCurrentSpace
+    );
+
+    get('sfplus-unpublish').addEventListener(
+        'click',
+        unpublishCurrentSpace
+    );
+
+    get('sfplus-test-server').addEventListener(
+        'click',
+        testServer
+    );
+
+    get('sfplus-check-session').addEventListener(
+        'click',
+        checkSession
+    );
+
+    get('sfplus-disconnect').addEventListener(
+        'click',
+        disconnectCommunity
+    );
+
+    get('sfplus-refresh-public').addEventListener(
+        'click',
+        refreshPublicCreation
+    );
+
+    // =====================================================
+    // SURVEILLANCE DE LA NAVIGATION
+    // =====================================================
+
+    function getNavigationKey() {
+        return location.pathname + '|' +
+            (getConnectedSailorId() || '');
+    }
+
+    let previousPath = getNavigationKey();
+
+    function checkNavigation() {
+        const navigationKey = getNavigationKey();
+
+        if (navigationKey === previousPath) return;
+
+        previousPath = navigationKey;
+
+        settings = {
+            ...settings,
+            ...GM_getValue(STORAGE_KEY, {})
+        };
+
+        normalizeSettings();
+
+        currentHTMLPosition = 'background';
+
+        publicationSequence++;
+        publicCreation = null;
+        publicStatus = 'idle';
+
+        communityMessage.textContent = '';
+        message.textContent = '';
+
+        closePanel();
+
+        verifyCurrentClub();
+        refreshPublicCreation();
+        refreshPanel();
+    }
+
+    window.addEventListener(
+        'popstate',
+        checkNavigation
+    );
+
+    window.setInterval(
+        checkNavigation,
+        500
+    );
+
+    // =====================================================
+    // INITIALISATION
+    // =====================================================
+
+    verifyCurrentClub();
+    refreshPublicCreation();
+    refreshPanel();
+
+})();
