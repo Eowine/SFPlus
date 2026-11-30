@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.8
+// @version      0.5.10
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -72,7 +72,8 @@
         mainPanel: {label: 'Fond du cadre central', fallback: '#f5f0e5'},
         profileBlocks: {label: 'Fond des encadrés du profil', fallback: '#ffffff'},
         profileHeadings: {label: 'Fond des titres du profil', fallback: '#e5e5e5'},
-        profileText: {label: 'Texte des encadrés et titres', fallback: '#333333'}
+        profileText: {label: 'Texte des encadrés et titres', fallback: '#333333'},
+        profileFriendNames: {label: 'Noms des amies', fallback: '#333333'}
     };
     let htmlFrame = null;
     let overlayFrame = null;
@@ -239,8 +240,14 @@
     function getViewedSpace() {
         const path = location.pathname;
         const account = getConnectedSailorId();
+        // La liste complète des amies fait partie du profil personnel,
+        // uniquement si son propriétaire est le compte connecté.
+        const friendsIds = new URLSearchParams(location.search).getAll('amies_id');
+        const ownFriends = path === '/jeu.0.lister.membres.html' &&
+            !!account && friendsIds.length === 1 && friendsIds[0] === account;
 
         if (
+            ownFriends ||
             path === '/' ||
             path === '/activity.html' ||
             path === '/jeu.0.profil.votes.html' ||
@@ -256,7 +263,8 @@
                 home: path === '/',
                 activity: path === '/activity.html',
                 votes: path === '/jeu.0.profil.votes.html',
-                messaging: path === '/jeu.0.messagerie.html'
+                messaging: path === '/jeu.0.messagerie.html',
+                friends: ownFriends
             };
         }
 
@@ -277,7 +285,8 @@
             home: false,
             activity: false,
             votes: false,
-            messaging: false
+            messaging: false,
+            friends: false
         };
     }
 
@@ -1838,7 +1847,7 @@
             interfaceStyleElement = null;
         }
 
-        const {hub, hubText, sfplusBar, sfplusBarText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText} = settings.interfaceColors;
+        const {hub, hubText, sfplusBar, sfplusBarText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText, profileFriendNames} = settings.interfaceColors;
 
         // Le bandeau SF+ appartient au Shadow DOM, pas au hub natif.
         const barColors = {
@@ -1958,6 +1967,8 @@
         add(profileSectionHeadings, background(profileHeadings));
         add(transparentProfileHeadings, 'background-color:transparent!important;background-image:none!important;');
         add(profileSectionText, foreground(profileText));
+        // Seuls les pseudos sous les avatars des amies sont concernés.
+        add([profileFriends + ' .amie > a.infos > .nom'], foreground(profileFriendNames));
         // Le réglage des boutons reste prioritaire sur les encadrés.
         add(nativeButtons, background(buttons) + foreground(buttonText));
         if (buttons) {
@@ -2852,7 +2863,7 @@
             <div class="sfplus-editor" id="sfplus-editor-interface" hidden>
                 <strong>Couleurs de l'interface</strong>
                 <div class="sfplus-note">
-                    Réglages locaux sur ton profil, ton accueil, ton activité, tes votes et ta messagerie. Seul le bandeau SF+ est personnalisé partout.
+                    Réglages locaux sur ton profil, ton accueil, ton activité, tes votes, ta messagerie et ta liste d’amies. Seul le bandeau SF+ est personnalisé partout.
                     Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
                     La pipette prélève une couleur. Sur Firefox : clic sur un fond uni, Maj + clic pour le texte ; tu peux aussi coller un code hexadécimal.
                 </div>
@@ -3034,7 +3045,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.7
+                SF+ Communautaire — V.0.5.10
             </div>
 
         </section>
@@ -3265,10 +3276,14 @@
             spaceDescription.textContent =
                 'Ma messagerie — liée à mon profil';
 
+        } else if (viewed.friends) {
+            spaceDescription.textContent =
+                'Mes amies — liées à mon profil';
+
         } else if (viewed.type === 'sailor') {
             spaceDescription.textContent =
                 space
-                    ? 'Mon profil — accueil, activité, votes et messagerie inclus'
+                    ? 'Mon profil — accueil, activité, votes, messagerie et amies inclus'
                     : 'Profil communautaire n°' + viewed.id;
 
         } else {
@@ -4196,7 +4211,9 @@
     // =====================================================
 
     function getNavigationKey() {
-        return location.pathname + '|' +
+        const path = location.pathname;
+        const query = path === '/jeu.0.lister.membres.html' ? location.search : '';
+        return path + query + '|' +
             (getConnectedSailorId() || '');
     }
 
