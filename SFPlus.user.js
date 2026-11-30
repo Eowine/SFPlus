@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.10
+// @version      0.5.11
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -36,6 +36,7 @@
 
     const STORAGE_KEY = 'SFPLUS_SETTINGS';
     const SESSION_KEY = 'SFPLUS_COMMUNITY_SESSIONS';
+    const PALETTES_KEY = 'SFPLUS_INTERFACE_PALETTES';
 
     const SF_BAR_HEIGHT = 35;
     const SFPLUS_BAR_HEIGHT = 10;
@@ -120,15 +121,54 @@
             settings.communityMode = 'full';
         }
 
-        const colors = settings.interfaceColors;
-        settings.interfaceColors = {};
+        settings.interfaceColors = normalizeInterfacePalette(settings.interfaceColors);
+    }
+
+    function normalizeInterfacePalette(colors) {
+        const result = {};
         if (colors && typeof colors === 'object' && !Array.isArray(colors)) {
             Object.keys(INTERFACE_COLOR_FIELDS).forEach(key => {
                 if (typeof colors[key] === 'string' && validateColor(colors[key])) {
-                    settings.interfaceColors[key] = colors[key];
+                    result[key] = colors[key];
                 }
             });
         }
+        return result;
+    }
+
+    // Les palettes sont locales et indépendantes des réinitialisations SF+.
+    function readInterfacePalettes() {
+        const raw = GM_getValue(PALETTES_KEY, {});
+        const saved = [];
+        if (raw && Array.isArray(raw.saved)) {
+            raw.saved.forEach(entry => {
+                if (!entry || typeof entry.name !== 'string') return;
+                const name = entry.name.trim().slice(0, 60);
+                if (!name || saved.some(item => item.name === name)) return;
+                saved.push({name, colors: normalizeInterfacePalette(entry.colors)});
+            });
+        }
+        const previous = raw && raw.previous && typeof raw.previous === 'object' &&
+            !Array.isArray(raw.previous) ? normalizeInterfacePalette(raw.previous) : null;
+        return {saved, previous};
+    }
+
+    function rememberInterfacePalette() {
+        const library = readInterfacePalettes();
+        library.previous = normalizeInterfacePalette(settings.interfaceColors);
+        GM_setValue(PALETTES_KEY, library);
+    }
+
+    function switchInterfacePalette(colors) {
+        const next = normalizeInterfacePalette(colors);
+        const current = normalizeInterfacePalette(settings.interfaceColors);
+        if (JSON.stringify(next) === JSON.stringify(current)) return false;
+        rememberInterfacePalette();
+        settings.interfaceColors = next;
+        saveSettings();
+        applyInterfaceColors();
+        refreshInterfaceColors();
+        return true;
     }
 
     normalizeSettings();
@@ -2340,6 +2380,21 @@
                 grid-column:1/-1;
             }
 
+            .sfplus-palette-library {
+                display:grid;
+                gap:7px;
+                padding:10px;
+                margin:12px 0;
+                border:1px solid var(--border);
+                border-radius:5px;
+            }
+
+            .sfplus-palette-library label { margin:0; }
+            .sfplus-palette-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+            .sfplus-palette-library .sfplus-button { margin:0; }
+            .sfplus-palette-status { color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
+            .sfplus-palette-status:empty { display:none; }
+
             .sfplus-interface-color-row {
                 display:grid;
                 grid-template-columns:28px minmax(0,1fr) 30px 58px;
@@ -2867,6 +2922,21 @@
                     Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
                     La pipette prélève une couleur. Sur Firefox : clic sur un fond uni, Maj + clic pour le texte ; tu peux aussi coller un code hexadécimal.
                 </div>
+                <div class="sfplus-palette-library">
+                    <strong>Mes palettes de couleurs</strong>
+                    <div class="sfplus-note">Enregistre uniquement les couleurs de l’interface. Les fonds, les codes HTML et le Mode Sombre ne sont pas inclus.</div>
+                    <label for="sfplus-palette-name">Nom de la palette</label>
+                    <input type="text" id="sfplus-palette-name" maxlength="60" placeholder="Ex. Noël — sauge et crème" autocomplete="off">
+                    <button type="button" class="sfplus-button" id="sfplus-palette-save">Enregistrer les couleurs actuelles</button>
+                    <label for="sfplus-palette-select">Palettes enregistrées</label>
+                    <select id="sfplus-palette-select"><option value="">Choisir une palette</option></select>
+                    <div class="sfplus-palette-actions">
+                        <button type="button" class="sfplus-button" id="sfplus-palette-apply" disabled>Appliquer</button>
+                        <button type="button" class="sfplus-button" id="sfplus-palette-delete" disabled>Supprimer</button>
+                    </div>
+                    <button type="button" class="sfplus-button" id="sfplus-palette-undo" disabled>Récupérer les couleurs précédentes</button>
+                    <div class="sfplus-palette-status" id="sfplus-palette-status" role="status"></div>
+                </div>
                 ${Object.entries(INTERFACE_COLOR_FIELDS).map(([key, field]) => `
                     <div class="sfplus-interface-color-row">
                         <label for="sfplus-interface-${key}">${field.label}</label>
@@ -3045,7 +3115,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.10
+                SF+ Communautaire — V.0.5.11
             </div>
 
         </section>
@@ -3550,7 +3620,20 @@
         htmlInput.focus();
     }
 
+    function refreshPaletteLibrary(preferredName) {
+        const library = readInterfacePalettes();
+        const select = get('sfplus-palette-select');
+        const selected = preferredName === undefined ? select.value : preferredName;
+        select.replaceChildren(new Option('Choisir une palette', ''));
+        library.saved.forEach(entry => select.add(new Option(entry.name, entry.name)));
+        select.value = library.saved.some(entry => entry.name === selected) ? selected : '';
+        get('sfplus-palette-apply').disabled = !select.value;
+        get('sfplus-palette-delete').disabled = !select.value;
+        get('sfplus-palette-undo').disabled = library.previous === null;
+    }
+
     function refreshInterfaceColors() {
+        refreshPaletteLibrary();
         Object.entries(INTERFACE_COLOR_FIELDS).forEach(([key, field]) => {
             const input = get('sfplus-interface-' + key);
             const reset = get('sfplus-interface-reset-' + key);
@@ -3724,11 +3807,70 @@
         });
     });
 
+    const paletteSelect = get('sfplus-palette-select');
+    const paletteName = get('sfplus-palette-name');
+    const paletteStatus = get('sfplus-palette-status');
+
+    paletteSelect.addEventListener('change', () => {
+        refreshPaletteLibrary();
+        paletteStatus.textContent = '';
+    });
+
+    get('sfplus-palette-save').addEventListener('click', () => {
+        const name = paletteName.value.trim();
+        if (!name) {
+            paletteStatus.textContent = 'Donne un nom à ta palette.';
+            paletteName.focus();
+            return;
+        }
+        const library = readInterfacePalettes();
+        const index = library.saved.findIndex(entry => entry.name === name);
+        if (index >= 0 && !confirm('Remplacer la palette « ' + name + ' » ?')) return;
+        const entry = {name, colors: normalizeInterfacePalette(settings.interfaceColors)};
+        if (index >= 0) library.saved[index] = entry;
+        else library.saved.push(entry);
+        GM_setValue(PALETTES_KEY, library);
+        paletteName.value = '';
+        refreshPaletteLibrary(name);
+        paletteStatus.textContent = 'Palette « ' + name + ' » enregistrée.';
+    });
+
+    paletteName.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            get('sfplus-palette-save').click();
+        }
+    });
+
+    get('sfplus-palette-apply').addEventListener('click', () => {
+        const entry = readInterfacePalettes().saved.find(item => item.name === paletteSelect.value);
+        if (!entry) { refreshPaletteLibrary(); return; }
+        const changed = switchInterfacePalette(entry.colors);
+        paletteStatus.textContent = changed ? 'Palette « ' + entry.name + ' » appliquée.' : 'Cette palette est déjà appliquée.';
+    });
+
+    get('sfplus-palette-delete').addEventListener('click', () => {
+        const name = paletteSelect.value;
+        if (!name || !confirm('Supprimer la palette « ' + name + ' » ? Les couleurs actuelles resteront intactes.')) return;
+        const library = readInterfacePalettes();
+        library.saved = library.saved.filter(entry => entry.name !== name);
+        GM_setValue(PALETTES_KEY, library);
+        refreshPaletteLibrary('');
+        paletteStatus.textContent = 'Palette supprimée.';
+    });
+
+    get('sfplus-palette-undo').addEventListener('click', () => {
+        const previous = readInterfacePalettes().previous;
+        if (previous === null) { refreshPaletteLibrary(); return; }
+        paletteStatus.textContent = switchInterfacePalette(previous)
+            ? 'Couleurs précédentes récupérées.' : 'Ces couleurs sont déjà appliquées.';
+    });
+
     get('sfplus-interface-reset-all').addEventListener('click', () => {
-        settings.interfaceColors = {};
-        saveSettings();
-        applyInterfaceColors();
-        refreshInterfaceColors();
+        if (!Object.keys(settings.interfaceColors).length) return;
+        if (!confirm('Restaurer les couleurs originales ? Tes palettes enregistrées seront conservées et tes couleurs actuelles pourront être récupérées.')) return;
+        switchInterfacePalette({});
+        paletteStatus.textContent = 'Couleurs originales restaurées. Tu peux récupérer les précédentes.';
     });
 
     imageOption.addEventListener('click', () => {
@@ -4073,11 +4215,12 @@
 
     function resetAllAppearances() {
         if (!confirm(
-            'Effacer tous les fonds, tous les codes HTML/CSS/JS, les couleurs de l’interface et désactiver le Mode Sombre dans tous tes espaces locaux ? Les publications communautaires ne seront pas supprimées.'
+            'Effacer tous les fonds, tous les codes HTML/CSS/JS, les couleurs de l’interface et désactiver le Mode Sombre dans tous tes espaces locaux ? Les publications communautaires et les palettes enregistrées ne seront pas supprimées. Les couleurs actuelles pourront être récupérées.'
         )) return;
 
         verificationSequence++;
 
+        if (Object.keys(settings.interfaceColors).length) rememberInterfacePalette();
         settings = {
             ...DEFAULTS,
             targets: [],
