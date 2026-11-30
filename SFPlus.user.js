@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.11
+// @version      0.5.12
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -78,6 +78,7 @@
     };
     let htmlFrame = null;
     let overlayFrame = null;
+    let overlayLinks = null;
 
     let currentHTMLPosition = 'background';
 
@@ -1198,6 +1199,10 @@
     // =====================================================
 
     function removeHTMLBackground() {
+        if (overlayLinks) {
+            overlayLinks.remove();
+            overlayLinks = null;
+        }
         if (htmlFrame) {
             htmlFrame.remove();
             htmlFrame = null;
@@ -1227,8 +1232,110 @@
         return template.innerHTML;
     }
 
-    function createHTMLDocument(value, allowJS) {
+    // Le document créatif reste isolé. Il transmet uniquement les zones des
+    // liens HTTPS visibles ; des liens natifs transparents reçoivent les clics.
+    function reportOverlayLinks() {
+        const type = 'sfplus:overlay-links:v1';
+        let previous = '';
+        function report() {
+            const links = [];
+            for (const link of document.querySelectorAll('a[href]')) {
+                if (links.length >= 300) break;
+                let url;
+                try { url = new URL(link.getAttribute('href'), document.baseURI); }
+                catch (_) { continue; }
+                if (url.protocol !== 'https:' || url.username || url.password) continue;
+                const style = getComputedStyle(link);
+                if (style.visibility !== 'visible' || style.pointerEvents === 'none') continue;
+                let left = 0, top = 0, right = innerWidth, bottom = innerHeight;
+                let visible = true;
+                for (let node = link; node; node = node.parentElement) {
+                    const css = getComputedStyle(node);
+                    if (css.display === 'none' || Number(css.opacity) === 0 || css.contentVisibility === 'hidden') {
+                        visible = false;
+                        break;
+                    }
+                    if (node !== link && node !== document.body && node !== document.documentElement) {
+                        const r = node.getBoundingClientRect();
+                        if (css.overflowX !== 'visible') { left = Math.max(left, r.left); right = Math.min(right, r.right); }
+                        if (css.overflowY !== 'visible') { top = Math.max(top, r.top); bottom = Math.min(bottom, r.bottom); }
+                    }
+                }
+                if (!visible) continue;
+                for (const r of link.getClientRects()) {
+                    if (links.length >= 300) break;
+                    const x = Math.max(left, r.left), y = Math.max(top, r.top);
+                    const w = Math.min(right, r.right) - x, h = Math.min(bottom, r.bottom) - y;
+                    if (w < 1 || h < 1) continue;
+                    const hit = document.elementFromPoint(x + w / 2, y + h / 2);
+                    if (!hit || !link.contains(hit)) continue;
+                    links.push({href: url.href, label: (link.getAttribute('aria-label') || link.textContent.trim() || link.title || url.hostname).slice(0, 180), x, y, w, h});
+                }
+            }
+            const signature = JSON.stringify(links);
+            if (signature !== previous) {
+                previous = signature;
+                parent.postMessage({type, links}, '*');
+            }
+        }
+        report();
+        addEventListener('resize', report);
+        addEventListener('scroll', report, true);
+        setInterval(report, 100);
+    }
+
+    function updateOverlayLinks(event) {
+        if (!overlayFrame || !overlayLinks || event.source !== overlayFrame.contentWindow || event.origin !== 'null') return;
+        const data = event.data;
+        if (!data || data.type !== 'sfplus:overlay-links:v1' || !Array.isArray(data.links)) return;
+        const valid = [];
+        for (const item of data.links.slice(0, 300)) {
+            if (!item || typeof item.href !== 'string' || item.href.length > 8192) continue;
+            let url;
+            try { url = new URL(item.href); } catch (_) { continue; }
+            if (url.protocol !== 'https:' || url.username || url.password) continue;
+            if (![item.x, item.y, item.w, item.h].every(Number.isFinite) || item.w <= 0 || item.h <= 0) continue;
+            const x = Math.max(0, item.x), y = Math.max(0, item.y);
+            const w = Math.min(window.innerWidth, item.x + item.w) - x;
+            const h = Math.min(window.innerHeight, item.y + item.h) - y;
+            if (w < 1 || h < 1) continue;
+            valid.push({href: url.href, label: typeof item.label === 'string' ? item.label.slice(0,180) : url.hostname, x, y, w, h});
+        }
+        // Réutiliser les liens : ne pas perdre le focus clavier lors d'une animation.
+        valid.forEach((item, index) => {
+            let link = overlayLinks.children[index];
+            if (!link) {
+                link = document.createElement('a');
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                link.referrerPolicy = 'no-referrer';
+                link.style.cssText = 'all:initial!important;position:absolute!important;display:block!important;box-sizing:border-box!important;pointer-events:auto!important;cursor:pointer!important;background:transparent!important;outline-offset:2px!important;';
+                link.addEventListener('focus', () => link.style.setProperty('outline', '2px solid #b69b79', 'important'));
+                link.addEventListener('blur', () => link.style.removeProperty('outline'));
+                overlayLinks.appendChild(link);
+            }
+            link.href = item.href;
+            link.title = item.href;
+            link.setAttribute('aria-label', item.label + ' — ' + item.href);
+            for (const [key, val] of [['left',item.x],['top',item.y],['width',item.w],['height',item.h]]) {
+                link.style.setProperty(key, val + 'px', 'important');
+            }
+        });
+        while (overlayLinks.children.length > valid.length) overlayLinks.lastElementChild.remove();
+    }
+
+    window.addEventListener('message', updateOverlayLinks);
+
+    function createHTMLDocument(value, allowJS, foreground = false) {
         const content = prepareHTML(value, allowJS);
+        // En mode simple, le nonce autorise seulement le relais SF+, pas le JS créatif.
+        const nonce = foreground && !allowJS
+            ? Array.from(crypto.getRandomValues(new Uint8Array(18)), n => n.toString(16).padStart(2, '0')).join('')
+            : '';
+        const scriptPolicy = allowJS ? "'unsafe-inline'" : nonce ? "'nonce-" + nonce + "'" : "'none'";
+        const linkBridge = foreground
+            ? '<script' + (nonce ? ' nonce="' + nonce + '"' : '') + '>(' + reportOverlayLinks.toString() + ')();</script>'
+            : '';
 
         return `
             <!DOCTYPE html>
@@ -1243,9 +1350,7 @@
                 <meta http-equiv="Content-Security-Policy"
                     content="
                         default-src 'none';
-                        script-src ${allowJS
-                            ? "'unsafe-inline'"
-                            : "'none'"};
+                        script-src ${scriptPolicy};
                         style-src 'unsafe-inline';
                         img-src https: data:;
                         font-src https: data:;
@@ -1278,7 +1383,7 @@
                 </style>
             </head>
 
-            <body>${content}</body>
+            <body>${content}${linkBridge}</body>
             </html>
         `;
     }
@@ -1298,7 +1403,7 @@
 
         frame.setAttribute(
             'sandbox',
-            allowJS ? 'allow-scripts' : ''
+            (allowJS || foreground) ? 'allow-scripts' : ''
         );
 
         frame.setAttribute('aria-hidden', 'true');
@@ -1327,14 +1432,18 @@
             display:block!important;
         `;
 
-        frame.srcdoc = createHTMLDocument(value, allowJS);
-
-        document.documentElement.appendChild(frame);
+        frame.srcdoc = createHTMLDocument(value, allowJS, foreground);
 
         if (foreground) {
             overlayFrame = frame;
+            overlayLinks = document.createElement('div');
+            overlayLinks.id = 'sfplus-overlay-links';
+            overlayLinks.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;display:block!important;pointer-events:none!important;z-index:2147483646!important;overflow:hidden!important;';
+            document.documentElement.appendChild(frame);
+            document.documentElement.appendChild(overlayLinks);
         } else {
             htmlFrame = frame;
+            document.documentElement.appendChild(frame);
         }
     }
 
@@ -3115,7 +3224,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.11
+                SF+ Communautaire — V.0.5.12
             </div>
 
         </section>
@@ -3600,7 +3709,7 @@
         htmlInput.value = getSavedLayerCode();
 
         layerDescription.textContent = overlay
-            ? 'Devant toute la page, hub compris.'
+            ? 'Devant toute la page, hub compris. Les liens HTTPS sont cliquables.'
             : 'Derrière les contenus de SailorFuku.';
     }
 
