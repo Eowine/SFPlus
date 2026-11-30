@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.6
+// @version      0.5.7
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -1876,8 +1876,8 @@
         ].map(selector => '#container ' + selector +
             ':not(.presentation-content, .presentation-content *, #presentation, #presentation *, #commentaires *)');
 
-        // Encadrés natifs du profil : aucun sélecteur sur la présentation,
-        // les avatars, les images des articles ou les indicateurs de rareté/prix.
+        // Encadrés et titres natifs du profil : le contenu de la présentation,
+        // les avatars, les images des articles et les indicateurs restent intacts.
         const profileBook = '#content .profile-book';
         const profileOutfit = '#content .profile-column-1 .profilRessources.articleCadre';
         const profileFriends = '#content .profile-column-1 #amies2';
@@ -1900,6 +1900,7 @@
         ];
         const profileSectionHeadings = [
             profileBook + ' > h2',
+            '#content .profile-column-2 > h2:has(+ .presentation-content)',
             '#content .profile-column-2 > h2:has(+ .profile-clubs-list)',
             '#content .profile-column-2 > h2:has(+ #buying-dialog)',
             '#content .profile-column-2 > h2:has(+ .profile-wishlist)',
@@ -2079,6 +2080,7 @@
     `;
 
     const shadow = host.attachShadow({ mode:'open' });
+    const pipetteIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5 5 5M12 7l5 5M16 3l1-1a2.8 2.8 0 0 1 4 4l-1 1-3 3-7 7-5 2-2 2 2-2 2-5 7-7z"/></svg>';
 
     shadow.innerHTML = `
         <style>
@@ -2324,20 +2326,75 @@
 
             .sfplus-interface-color-row {
                 display:grid;
-                grid-template-columns:minmax(0,1fr) 28px 65px;
+                grid-template-columns:28px minmax(0,1fr) 30px 58px;
                 align-items:center;
-                gap:8px;
-                margin:9px 0;
+                gap:5px;
+                margin:10px 0;
             }
 
             .sfplus-interface-color-row label {
+                grid-column:1/-1;
                 margin:0;
                 font-weight:normal;
             }
 
             .sfplus-interface-color-row button {
+                margin:0;
                 padding:4px 3px;
+                min-height:28px;
                 font-size:10px;
+            }
+
+            .sfplus-interface-color-row .sfplus-hex[type="text"] {
+                min-width:0;
+                min-height:28px;
+                padding:3px 4px;
+                font-family:Consolas,Monaco,monospace;
+                font-size:11px;
+            }
+
+            .sfplus-pipette {
+                display:inline-flex;
+                align-items:center;
+                justify-content:center;
+                min-width:28px;
+                min-height:28px;
+                border:1px solid var(--border);
+                border-radius:4px;
+                color:var(--text);
+                background:var(--button);
+                padding:4px;
+            }
+
+            .sfplus-pipette:hover {
+                background:var(--button-hover);
+            }
+
+            #sfplus-pick-overlay {
+                position:fixed;
+                inset:0;
+                z-index:2147483647;
+                cursor:crosshair;
+                outline:none;
+                background:transparent;
+            }
+
+            #sfplus-pick-overlay > span {
+                position:fixed;
+                bottom:18px;
+                left:50%;
+                transform:translateX(-50%);
+                width:max-content;
+                max-width:calc(100vw - 30px);
+                padding:10px 14px;
+                background:var(--panel);
+                color:var(--text);
+                border:1px solid var(--border);
+                border-radius:6px;
+                box-shadow:0 3px 14px #0004;
+                font-size:12px;
+                text-align:center;
+                pointer-events:none;
             }
 
             .sfplus-editor {
@@ -2721,6 +2778,9 @@
                     <input type="color"
                         id="sfplus-picker"
                         title="Couleur personnalisée">
+                    <button type="button" class="sfplus-pipette"
+                        id="sfplus-pipette-background" title="Prélever une couleur"
+                        aria-label="Pipette du fond">${pipetteIcon}</button>
                 </div>
 
                 <input type="text"
@@ -2789,11 +2849,17 @@
                 <div class="sfplus-note">
                     Réglages personnels sur tout SailorFuku, non publiés.
                     Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
+                    La pipette prélève une couleur. Sur Firefox : clic sur un fond uni, Maj + clic pour le texte ; tu peux aussi coller un code hexadécimal.
                 </div>
                 ${Object.entries(INTERFACE_COLOR_FIELDS).map(([key, field]) => `
                     <div class="sfplus-interface-color-row">
                         <label for="sfplus-interface-${key}">${field.label}</label>
                         <input type="color" id="sfplus-interface-${key}" value="${field.fallback}">
+                        <input type="text" class="sfplus-hex" id="sfplus-interface-hex-${key}"
+                            value="${field.fallback}" maxlength="7" autocomplete="off" spellcheck="false"
+                            aria-label="Code hexadécimal : ${field.label}">
+                        <button type="button" class="sfplus-pipette" id="sfplus-interface-pick-${key}"
+                            title="Prélever une couleur" aria-label="Pipette : ${field.label}">${pipetteIcon}</button>
                         <button type="button" class="sfplus-button" id="sfplus-interface-reset-${key}">Original</button>
                     </div>
                 `).join('')}
@@ -2963,10 +3029,14 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.6
+                SF+ Communautaire — V.0.5.7
             </div>
 
         </section>
+        <div id="sfplus-pick-overlay" tabindex="-1" hidden
+            aria-label="Prélever une couleur sur la page">
+            <span>Choisis un fond uni · Maj + clic pour le texte · Échap pour annuler</span>
+        </div>
     `;
 
     document.documentElement.appendChild(host);
@@ -3003,6 +3073,114 @@
         get('sfplus-layer-description');
 
     const message = get('sfplus-message');
+    const pickOverlay = get('sfplus-pick-overlay');
+    let activeColorPick = null;
+
+    // Repli Firefox : sélection de couleurs CSS, sans capture ni permission supplémentaire.
+    function cssColorToHex(color) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        if (!ctx || !color) return null;
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        const rgba = ctx.getImageData(0, 0, 1, 1).data;
+        if (rgba[3] !== 255) return null;
+        return '#' + Array.from(rgba.slice(0, 3), n => n.toString(16).padStart(2, '0')).join('');
+    }
+
+    function getCssColorAt(x, y, textColor) {
+        let element;
+        pickOverlay.style.pointerEvents = 'none';
+        try {
+            element = document.elementFromPoint(x, y);
+            if (element === host && typeof shadow.elementFromPoint === 'function') {
+                element = shadow.elementFromPoint(x, y) || element;
+            }
+        } finally {
+            pickOverlay.style.removeProperty('pointer-events');
+        }
+        if (!element) return null;
+        if (textColor) return cssColorToHex(getComputedStyle(element).color);
+        while (element instanceof Element) {
+            const style = getComputedStyle(element);
+            // Ne pas substituer un fond CSS aux pixels d'une image ou d'un dégradé.
+            if (['IMG', 'IFRAME', 'CANVAS', 'VIDEO', 'SVG'].includes(element.tagName.toUpperCase()) ||
+                style.backgroundImage !== 'none') return null;
+            const color = cssColorToHex(style.backgroundColor);
+            if (color) return color;
+            if (style.backgroundColor !== 'transparent' &&
+                style.backgroundColor !== 'rgba(0, 0, 0, 0)') return null;
+            element = element.parentElement || element.getRootNode().host || null;
+        }
+        return null;
+    }
+
+    function stopColorPick(restoreFocus = false) {
+        const pick = activeColorPick;
+        activeColorPick = null;
+        pickOverlay.hidden = true;
+        if (pick && pick.controller) pick.controller.abort();
+        if (restoreFocus && pick && pick.trigger.isConnected && !panel.hidden) pick.trigger.focus();
+    }
+
+    async function pickColor(trigger, onColor) {
+        stopColorPick();
+        message.textContent = '';
+        const pick = {trigger, onColor, controller:null};
+        activeColorPick = pick;
+        if (typeof window.EyeDropper === 'function') {
+            try {
+                pick.controller = new AbortController();
+                const result = await new window.EyeDropper().open({signal:pick.controller.signal});
+                if (activeColorPick !== pick) return;
+                stopColorPick(true);
+                if (validateColor(result.sRGBHex)) onColor(result.sRGBHex);
+                return;
+            } catch (error) {
+                if (activeColorPick !== pick) return;
+                if (error && error.name === 'AbortError') {
+                    stopColorPick(true);
+                    return;
+                }
+                pick.controller = null;
+            }
+        }
+        pickOverlay.hidden = false;
+        pickOverlay.focus({preventScroll:true});
+    }
+
+    pickOverlay.addEventListener('pointerdown', event => event.stopPropagation());
+    pickOverlay.addEventListener('pointerup', event => event.stopPropagation());
+    pickOverlay.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const pick = activeColorPick;
+        if (!pick) return;
+        let color = null;
+        try {
+            color = getCssColorAt(event.clientX, event.clientY, event.shiftKey);
+        } catch (error) {
+            // Certains réglages de confidentialité limitent la lecture du canvas.
+        } finally {
+            stopColorPick(true);
+        }
+        if (color) pick.onColor(color);
+        else message.textContent = 'Ce pixel ne correspond pas à un fond CSS uni. Pour une image ou un dégradé, utilise la pipette intégrée de Firefox puis colle le code hexadécimal.';
+    });
+    pickOverlay.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        stopColorPick(true);
+    });
+    pickOverlay.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            stopColorPick(true);
+        }
+    });
 
     const spaceDescription =
         get('sfplus-space-description');
@@ -3359,12 +3537,16 @@
             input.value = settings.interfaceColors[key] ||
                 (host.classList.contains('sfplus-dark') && field.fallbackDark
                     ? field.fallbackDark : field.fallback);
+            const hex = get('sfplus-interface-hex-' + key);
+            hex.value = input.value;
+            hex.removeAttribute('aria-invalid');
             reset.disabled = !settings.interfaceColors[key];
             input.title = settings.interfaceColors[key] || 'Couleur originale';
         });
     }
 
     function closeEditors() {
+        stopColorPick();
         interfaceEditor.hidden = true;
         interfaceOption.classList.remove('active');
         interfaceOption.setAttribute('aria-expanded', 'false');
@@ -3480,15 +3662,40 @@
     Object.keys(INTERFACE_COLOR_FIELDS).forEach(key => {
         const input = get('sfplus-interface-' + key);
         const reset = get('sfplus-interface-reset-' + key);
+        const hex = get('sfplus-interface-hex-' + key);
+        const pipette = get('sfplus-interface-pick-' + key);
         const update = () => {
             if (!validateColor(input.value)) return;
             settings.interfaceColors[key] = input.value;
+            hex.value = input.value;
+            hex.removeAttribute('aria-invalid');
             reset.disabled = false;
             input.title = input.value;
             saveSettings();
             applyInterfaceColors();
         };
         input.addEventListener('change', update);
+        hex.addEventListener('change', () => {
+            const value = hex.value.trim();
+            if (!validateColor(value)) {
+                hex.setAttribute('aria-invalid', 'true');
+                message.textContent = 'Couleur invalide : format #RRGGBB attendu.';
+                return;
+            }
+            input.value = value.toLowerCase();
+            message.textContent = '';
+            update();
+        });
+        hex.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                hex.blur();
+            }
+        });
+        pipette.addEventListener('click', () => pickColor(pipette, color => {
+            input.value = color;
+            update();
+        }));
         reset.addEventListener('click', () => {
             delete settings.interfaceColors[key];
             saveSettings();
@@ -3568,6 +3775,15 @@
             });
 
         });
+
+    const backgroundPipette = get('sfplus-pipette-background');
+    backgroundPipette.addEventListener('click', () => {
+        if (!canCustomizeSpace()) return;
+        pickColor(backgroundPipette, color => {
+            colorInput.value = color;
+            colorPicker.value = color;
+        });
+    });
 
     colorPicker.addEventListener('input', () => {
         colorInput.value = colorPicker.value;
