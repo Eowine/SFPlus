@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.3
+// @version      0.5.4
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
-// @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
-// @downloadURL  https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
+// @updateURL    none
+// @downloadURL  none
 // @match        https://www.sailorfuku.com/*
 // @match        https://sailorfuku.com/*
 // @exclude      https://www.sailorfuku.com/static/javascript/tiny_mce/*
@@ -50,7 +50,8 @@
         backgrounds: {},
         migrated030: false,
         migrated031: false,
-        communityMode: 'full'
+        communityMode: 'full',
+        interfaceColors: {}
     };
 
     let settings = {
@@ -59,6 +60,18 @@
     };
 
     let styleElement = null;
+    let interfaceStyleElement = null;
+
+    const INTERFACE_COLOR_FIELDS = {
+        hub: {label: 'Fond du hub', fallback: '#e5e5e5'},
+        hubText: {label: 'Texte et icônes du hub', fallback: '#333333'},
+        buttons: {label: 'Fond des boutons', fallback: '#e5e5e5'},
+        buttonText: {label: 'Texte des boutons', fallback: '#333333'},
+        mainPanel: {label: 'Fond du cadre central', fallback: '#f5f0e5'},
+        profileBlocks: {label: 'Fond des encadrés du profil', fallback: '#ffffff'},
+        profileHeadings: {label: 'Fond des titres du profil', fallback: '#e5e5e5'},
+        profileText: {label: 'Texte des encadrés et titres', fallback: '#333333'}
+    };
     let htmlFrame = null;
     let overlayFrame = null;
 
@@ -102,6 +115,16 @@
 
         if (!['full','simple','off'].includes(settings.communityMode)) {
             settings.communityMode = 'full';
+        }
+
+        const colors = settings.interfaceColors;
+        settings.interfaceColors = {};
+        if (colors && typeof colors === 'object' && !Array.isArray(colors)) {
+            Object.keys(INTERFACE_COLOR_FIELDS).forEach(key => {
+                if (typeof colors[key] === 'string' && validateColor(colors[key])) {
+                    settings.interfaceColors[key] = colors[key];
+                }
+            });
         }
     }
 
@@ -218,7 +241,8 @@
         if (
             path === '/' ||
             path === '/activity.html' ||
-            path === '/jeu.0.profil.votes.html'
+            path === '/jeu.0.profil.votes.html' ||
+            path === '/jeu.0.messagerie.html'
         ) {
             if (!account) return null;
 
@@ -229,7 +253,8 @@
                 key: 'sailor-' + account,
                 home: path === '/',
                 activity: path === '/activity.html',
-                votes: path === '/jeu.0.profil.votes.html'
+                votes: path === '/jeu.0.profil.votes.html',
+                messaging: path === '/jeu.0.messagerie.html'
             };
         }
 
@@ -249,7 +274,8 @@
             key: type + '-' + id,
             home: false,
             activity: false,
-            votes: false
+            votes: false,
+            messaging: false
         };
     }
 
@@ -1804,6 +1830,119 @@
     // APPLICATION DES CALQUES
     // =====================================================
 
+    function applyInterfaceColors() {
+        if (interfaceStyleElement) {
+            interfaceStyleElement.remove();
+            interfaceStyleElement = null;
+        }
+
+        const {hub, hubText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText} = settings.interfaceColors;
+        const rules = [];
+        const hubSurfaces = [
+            '#game_header', '#game_header .game', '#game_header #navigation',
+            '#game_header #navigation-extra', '#game_header .menu-ressources',
+            '#game_header .nav-button', '#player_menu', '#player_menu .game',
+            '#player_menu .menu-links', '#game_header .jq-dropdown-menu',
+            '#player_menu .jq-dropdown-menu'
+        ];
+        const hubLinks = [
+            '#game_header .nav-button > a', '#player_menu .menu-links > a',
+            '#game_header .jq-dropdown-menu a', '#player_menu .jq-dropdown-menu a'
+        ];
+        const hubIcons = [
+            '#game_header .nav-button > a > i.fa', '#player_menu .menu-links > a > i.fa'
+        ];
+        const nativeButtons = [
+            'button', 'input[type="button"]', 'input[type="submit"]',
+            'input[type="reset"]', 'a.button', '.ui-button',
+            '.button-profile-decoration-edit', '.button-profile-extra',
+            '.button-profile-bubble', '.button-profile-outfit-edit',
+            '.pbook-archives-toggle', 'a.activity-read-all'
+        ].map(selector => '#container ' + selector +
+            ':not(.presentation-content, .presentation-content *, #presentation, #presentation *, #commentaires *)');
+
+        // Encadrés natifs du profil : aucun sélecteur sur la présentation,
+        // les avatars, les images des articles ou les indicateurs de rareté/prix.
+        const profileBook = '#content .profile-book';
+        const profileOutfit = '#content .profile-column-1 .profilRessources.articleCadre';
+        const profileFriends = '#content .profile-column-1 #amies2';
+        const profileClubs = '#content .profile-column-2 .profile-clubs-list';
+        const profileWishlist = '#content .profile-column-2 .profile-wishlist';
+        const profileComments = '#content .profile-column-2 #commentaires';
+        const profileSectionSurfaces = [
+            profileBook, profileBook + ' .profile-book-shelf',
+            profileOutfit, profileOutfit + ' a.article',
+            profileOutfit + ' .carre.photo', profileOutfit + ' .article_info',
+            profileOutfit + ' .data',
+            profileFriends, profileFriends + ' .amiesListe',
+            profileFriends + ' .data', profileFriends + ' .amie > a.infos',
+            profileClubs,
+            profileWishlist, profileWishlist + ' .article',
+            profileWishlist + ' .article .photo',
+            profileWishlist + ' .article .price', profileWishlist + ' .wishlist-more',
+            profileComments, profileComments + ' .bubble',
+            profileComments + ' .bubble .bloc', profileComments + ' .bubble .text'
+        ];
+        const profileSectionHeadings = [
+            profileBook + ' > h2',
+            profileOutfit + ' > h4', profileFriends + ' > h4',
+            '#content .profile-column-2 > h2:has(+ .profile-clubs-list)',
+            '#content .profile-column-2 > h2:has(+ #buying-dialog)',
+            '#content .profile-column-2 > h2:has(+ .profile-wishlist)',
+            '#content .profile-column-2 > h2:has(+ #commentaires)'
+        ];
+        const profileSectionText = [
+            profileBook, profileBook + ' .pbook-discover-notice',
+            profileOutfit, profileOutfit + ' .article_info',
+            profileOutfit + ' .data', profileOutfit + ' .data > a',
+            profileFriends, profileFriends + ' .amie > a.infos',
+            profileFriends + ' .data', profileFriends + ' .data > a',
+            profileClubs, profileClubs + ' > a', profileClubs + ' > .separator',
+            profileWishlist, profileWishlist + ' .article .creator',
+            profileWishlist + ' .wishlist-more',
+            profileComments, profileComments + ' .bubble .text',
+            ...profileSectionHeadings,
+            ...profileSectionHeadings.map(selector => selector + ' > .title-menu'),
+            ...profileSectionHeadings.map(selector => selector + ' > .title-menu > a'),
+            ...profileSectionHeadings.map(selector => selector + ' > .title-menu > .link')
+        ];
+
+        const scoped = selectors => selectors.map(selector => 'html:root body ' + selector).join(',\n');
+        const add = (selectors, declarations) => {
+            if (declarations) rules.push(scoped(selectors) + '{' + declarations + '}');
+        };
+        const background = color => color
+            ? 'background-color:' + color + '!important;background-image:none!important;'
+            : '';
+        const foreground = color => color
+            ? 'color:' + color + '!important;text-shadow:none!important;'
+            : '';
+
+        add(hubSurfaces, background(hub));
+        add(hubLinks, background(hub) + foreground(hubText));
+        add(hubIcons, foreground(hubText));
+        if (hub) {
+            add(hubLinks.map(selector => selector + ':hover'),
+                'background-color:color-mix(in srgb,' + hub + ' 84%, ' + (hubText || '#777777') + ')!important;');
+            add(['#player_menu .menu-links > a.active'],
+                'background-color:color-mix(in srgb,' + hub + ' 75%, ' + (hubText || '#777777') + ')!important;' +
+                'box-shadow:inset 0 -3px 0 ' + (hubText || '#777777') + '!important;');
+        }
+        add(['#contentContainer', '#content'], background(mainPanel));
+        add(profileSectionSurfaces, background(profileBlocks));
+        add(profileSectionHeadings, background(profileHeadings));
+        add(profileSectionText, foreground(profileText));
+        // Le réglage des boutons reste prioritaire sur les encadrés.
+        add(nativeButtons, background(buttons) + foreground(buttonText));
+        if (buttons) {
+            add(nativeButtons.map(selector => selector + ':hover:not(:disabled)'),
+                'background-color:color-mix(in srgb,' + buttons + ' 84%, ' + (buttonText || '#777777') + ')!important;');
+        }
+        if (rules.length) {
+            interfaceStyleElement = GM_addStyle(rules.join('\n'));
+        }
+    }
+
     function applyAppearance() {
         if (styleElement) {
             styleElement.remove();
@@ -1828,6 +1967,7 @@
                 styleElement = GM_addStyle(rules.join('\n'));
             }
 
+            applyInterfaceColors();
             return;
         }
 
@@ -1893,6 +2033,8 @@
                 config.allowJS
             );
         }
+
+        applyInterfaceColors();
     }
 
     // =====================================================
@@ -2154,6 +2296,28 @@
             #sfplus-option-reset {
                 grid-column:1/-1;
                 min-height:30px;
+            }
+
+            #sfplus-option-interface {
+                grid-column:1/-1;
+            }
+
+            .sfplus-interface-color-row {
+                display:grid;
+                grid-template-columns:minmax(0,1fr) 28px 65px;
+                align-items:center;
+                gap:8px;
+                margin:9px 0;
+            }
+
+            .sfplus-interface-color-row label {
+                margin:0;
+                font-weight:normal;
+            }
+
+            .sfplus-interface-color-row button {
+                padding:4px 3px;
+                font-size:10px;
             }
 
             .sfplus-editor {
@@ -2472,6 +2636,13 @@
                 </button>
 
                 <button class="sfplus-option"
+                    id="sfplus-option-interface"
+                    aria-controls="sfplus-editor-interface"
+                    aria-expanded="false">
+                    Couleurs de l'interface
+                </button>
+
+                <button class="sfplus-option"
                     id="sfplus-option-reset">
                     Fond original
                 </button>
@@ -2591,6 +2762,24 @@
                     Appliquer le code
                 </button>
 
+            </div>
+
+            <div class="sfplus-editor" id="sfplus-editor-interface" hidden>
+                <strong>Couleurs de l'interface</strong>
+                <div class="sfplus-note">
+                    Réglages personnels sur tout SailorFuku, non publiés.
+                    Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
+                </div>
+                ${Object.entries(INTERFACE_COLOR_FIELDS).map(([key, field]) => `
+                    <div class="sfplus-interface-color-row">
+                        <label for="sfplus-interface-${key}">${field.label}</label>
+                        <input type="color" id="sfplus-interface-${key}" value="${field.fallback}">
+                        <button type="button" class="sfplus-button" id="sfplus-interface-reset-${key}">Original</button>
+                    </div>
+                `).join('')}
+                <button type="button" class="sfplus-button" id="sfplus-interface-reset-all">
+                    Restaurer toutes les couleurs
+                </button>
             </div>
 
             <div id="sfplus-message" role="status"></div>
@@ -2754,7 +2943,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.3
+                SF+ Communautaire — V.0.5.4 DEV
             </div>
 
         </section>
@@ -2777,6 +2966,8 @@
     const htmlOption = get('sfplus-option-html');
     const darkOption = get('sfplus-option-dark');
     const resetOption = get('sfplus-option-reset');
+    const interfaceOption = get('sfplus-option-interface');
+    const interfaceEditor = get('sfplus-editor-interface');
 
     const imageEditor = get('sfplus-editor-image');
     const colorEditor = get('sfplus-editor-color');
@@ -2867,10 +3058,14 @@
             spaceDescription.textContent =
                 'Mes votes — liés à mon profil';
 
+        } else if (viewed.messaging) {
+            spaceDescription.textContent =
+                'Ma messagerie — liée à mon profil';
+
         } else if (viewed.type === 'sailor') {
             spaceDescription.textContent =
                 space
-                    ? 'Mon profil — accueil, activité et votes inclus'
+                    ? 'Mon profil — accueil, activité, votes et messagerie inclus'
                     : 'Profil communautaire n°' + viewed.id;
 
         } else {
@@ -3137,7 +3332,20 @@
         htmlInput.focus();
     }
 
+    function refreshInterfaceColors() {
+        Object.entries(INTERFACE_COLOR_FIELDS).forEach(([key, field]) => {
+            const input = get('sfplus-interface-' + key);
+            const reset = get('sfplus-interface-reset-' + key);
+            input.value = settings.interfaceColors[key] || field.fallback;
+            reset.disabled = !settings.interfaceColors[key];
+            input.title = settings.interfaceColors[key] || 'Couleur originale';
+        });
+    }
+
     function closeEditors() {
+        interfaceEditor.hidden = true;
+        interfaceOption.classList.remove('active');
+        interfaceOption.setAttribute('aria-expanded', 'false');
         imageEditor.hidden = true;
         colorEditor.hidden = true;
         htmlEditor.hidden = true;
@@ -3157,6 +3365,7 @@
         colorPicker.value = background.color || '#dedbd3';
 
         refreshHTMLPosition();
+        refreshInterfaceColors();
 
         toggleBackgroundsButton.textContent =
             settings.enabled
@@ -3235,6 +3444,43 @@
         'click',
         () => changeHTMLPosition('overlay')
     );
+
+    interfaceOption.addEventListener('click', () => {
+        const wasOpen = !interfaceEditor.hidden;
+        closeEditors();
+        if (wasOpen) return;
+        refreshInterfaceColors();
+        interfaceEditor.hidden = false;
+        interfaceOption.classList.add('active');
+        interfaceOption.setAttribute('aria-expanded', 'true');
+    });
+
+    Object.keys(INTERFACE_COLOR_FIELDS).forEach(key => {
+        const input = get('sfplus-interface-' + key);
+        const reset = get('sfplus-interface-reset-' + key);
+        const update = () => {
+            if (!validateColor(input.value)) return;
+            settings.interfaceColors[key] = input.value;
+            reset.disabled = false;
+            input.title = input.value;
+            saveSettings();
+            applyInterfaceColors();
+        };
+        input.addEventListener('change', update);
+        reset.addEventListener('click', () => {
+            delete settings.interfaceColors[key];
+            saveSettings();
+            applyInterfaceColors();
+            refreshInterfaceColors();
+        });
+    });
+
+    get('sfplus-interface-reset-all').addEventListener('click', () => {
+        settings.interfaceColors = {};
+        saveSettings();
+        applyInterfaceColors();
+        refreshInterfaceColors();
+    });
 
     imageOption.addEventListener('click', () => {
         if (!canCustomizeSpace()) return;
@@ -3569,7 +3815,7 @@
 
     function resetAllAppearances() {
         if (!confirm(
-            'Effacer tous les fonds, tous les codes HTML/CSS/JS et désactiver le Mode Sombre dans tous tes espaces locaux ? Les publications communautaires ne seront pas supprimées.'
+            'Effacer tous les fonds, tous les codes HTML/CSS/JS, les couleurs de l’interface et désactiver le Mode Sombre dans tous tes espaces locaux ? Les publications communautaires ne seront pas supprimées.'
         )) return;
 
         verificationSequence++;
