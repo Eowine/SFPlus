@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.13
+// @version      0.5.14
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -83,6 +83,7 @@
     let backgroundLinkItems = [];
     let backgroundLinkTimer = null;
     let backgroundLinkSignature = null;
+    const creativeLayoutSent = new WeakMap();
 
     let currentHTMLPosition = 'background';
 
@@ -1251,6 +1252,15 @@
     function reportOverlayLinks() {
         const type = 'sfplus:overlay-links:v1';
         let previous = '';
+        // Seule la géométrie disponible est communiquée au document isolé.
+        addEventListener('message', event => {
+            if (event.source !== parent || !event.data || event.data.type !== 'sfplus:layout:v1') return;
+            const left = event.data.left;
+            if (!Number.isFinite(left) || left < 0 || left > innerWidth) return;
+            document.documentElement.style.setProperty('--sfplus-left-space', left + 'px');
+            document.documentElement.style.setProperty('--sfplus-left-panel-display', left >= 230 ? 'block' : 'none');
+            report();
+        });
         function report() {
             const links = [];
             for (const link of document.querySelectorAll('a[href]')) {
@@ -1407,6 +1417,36 @@
         while (layer.children.length > valid.length) layer.lastElementChild.remove();
     }
 
+    // Mesurer le bord réel du cadre central sans exposer son DOM au calque.
+    function measureCreativeLeftSpace() {
+        const rects = [];
+        for (const selector of ['#contentContainer', '#content']) {
+            const element = document.querySelector(selector);
+            if (!element) continue;
+            const css = getComputedStyle(element);
+            const rect = element.getBoundingClientRect();
+            if (css.display !== 'none' && css.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) rects.push(rect);
+        }
+        if (!rects.length) return 0;
+        return Math.max(0, Math.floor(Math.min(window.innerWidth, ...rects.map(rect => rect.left))));
+    }
+
+    function sendCreativeLayout(frame, left, force = false) {
+        if (!frame || !frame.contentWindow) return;
+        if (!force && creativeLayoutSent.get(frame) === left) return;
+        frame.contentWindow.postMessage({type: 'sfplus:layout:v1', left}, '*');
+        creativeLayoutSent.set(frame, left);
+    }
+
+    function refreshCreativeLayout() {
+        if (!htmlFrame && !overlayFrame) return;
+        const left = measureCreativeLeftSpace();
+        sendCreativeLayout(htmlFrame, left);
+        sendCreativeLayout(overlayFrame, left);
+    }
+
+    window.addEventListener('resize', refreshCreativeLayout);
+    window.addEventListener('scroll', refreshCreativeLayout, true);
     window.addEventListener('message', updateOverlayLinks);
     window.addEventListener('resize', refreshBackgroundLinks);
     window.addEventListener('scroll', refreshBackgroundLinks, true);
@@ -1449,6 +1489,8 @@
                 <style>
                     :root {
                         color-scheme:light!important;
+                        --sfplus-left-space:0px;
+                        --sfplus-left-panel-display:none;
                     }
 
                     html,body {
@@ -1515,6 +1557,7 @@
             display:block!important;
         `;
 
+        frame.addEventListener('load', () => sendCreativeLayout(frame, measureCreativeLeftSpace(), true));
         frame.srcdoc = createHTMLDocument(value, allowJS);
 
         if (foreground) {
@@ -1531,9 +1574,15 @@
             backgroundLinks.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;display:block!important;pointer-events:none!important;z-index:0!important;overflow:hidden!important;';
             document.documentElement.appendChild(frame);
             document.documentElement.appendChild(backgroundLinks);
-            // Recalcul si la page change de taille ou ouvre une fenêtre sans défiler.
-            backgroundLinkTimer = window.setInterval(refreshBackgroundLinks, 150);
         }
+        // Une seule minuterie pour les deux calques, y compris si seul le premier plan existe.
+        if (backgroundLinkTimer === null) {
+            backgroundLinkTimer = window.setInterval(() => {
+                refreshCreativeLayout();
+                refreshBackgroundLinks();
+            }, 150);
+        }
+        refreshCreativeLayout();
     }
 
     // =====================================================
@@ -3313,7 +3362,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.13
+                SF+ Communautaire — V.0.5.14
             </div>
 
         </section>
