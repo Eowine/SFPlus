@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.4
+// @version      0.5.5
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
-// @updateURL    none
-// @downloadURL  none
+// @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
+// @downloadURL  https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
 // @match        https://www.sailorfuku.com/*
 // @match        https://sailorfuku.com/*
 // @exclude      https://www.sailorfuku.com/static/javascript/tiny_mce/*
@@ -65,6 +65,8 @@
     const INTERFACE_COLOR_FIELDS = {
         hub: {label: 'Fond du hub', fallback: '#e5e5e5'},
         hubText: {label: 'Texte et icônes du hub', fallback: '#333333'},
+        sfplusBar: {label: 'Fond du bandeau SF+', fallback: '#c5a378', fallbackDark: '#202020'},
+        sfplusBarText: {label: 'Texte du bandeau SF+', fallback: '#fff5e5', fallbackDark: '#aaaaaa'},
         buttons: {label: 'Fond des boutons', fallback: '#e5e5e5'},
         buttonText: {label: 'Texte des boutons', fallback: '#333333'},
         mainPanel: {label: 'Fond du cadre central', fallback: '#f5f0e5'},
@@ -1836,7 +1838,20 @@
             interfaceStyleElement = null;
         }
 
-        const {hub, hubText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText} = settings.interfaceColors;
+        const {hub, hubText, sfplusBar, sfplusBarText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText} = settings.interfaceColors;
+
+        // Le bandeau SF+ appartient au Shadow DOM, pas au hub natif.
+        const barColors = {
+            '--bar': sfplusBar,
+            '--bar-text': sfplusBarText,
+            '--bar-hover': sfplusBar
+                ? 'color-mix(in srgb, ' + sfplusBar + ' 84%, ' + (sfplusBarText || '#ffffff') + ')'
+                : ''
+        };
+        Object.entries(barColors).forEach(([property, value]) => {
+            if (value) host.style.setProperty(property, value);
+            else host.style.removeProperty(property);
+        });
         const rules = [];
         const hubSurfaces = [
             '#game_header', '#game_header .game', '#game_header #navigation',
@@ -2943,7 +2958,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.4 DEV
+                SF+ Communautaire — V.0.5.5
             </div>
 
         </section>
@@ -3336,7 +3351,9 @@
         Object.entries(INTERFACE_COLOR_FIELDS).forEach(([key, field]) => {
             const input = get('sfplus-interface-' + key);
             const reset = get('sfplus-interface-reset-' + key);
-            input.value = settings.interfaceColors[key] || field.fallback;
+            input.value = settings.interfaceColors[key] ||
+                (host.classList.contains('sfplus-dark') && field.fallbackDark
+                    ? field.fallbackDark : field.fallback);
             reset.disabled = !settings.interfaceColors[key];
             input.title = settings.interfaceColors[key] || 'Couleur originale';
         });
