@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.14
+// @version      0.5.15
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -295,6 +295,7 @@
         if (
             ownFriends ||
             path === '/' ||
+            path === '/index.php' ||
             path === '/activity.html' ||
             path === '/jeu.0.profil.votes.html' ||
             path === '/jeu.0.messagerie.html'
@@ -306,7 +307,7 @@
                 id: account,
                 account,
                 key: 'sailor-' + account,
-                home: path === '/',
+                home: path === '/' || path === '/index.php',
                 activity: path === '/activity.html',
                 votes: path === '/jeu.0.profil.votes.html',
                 messaging: path === '/jeu.0.messagerie.html',
@@ -3362,7 +3363,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.14
+                SF+ Communautaire — V.0.5.15
             </div>
 
         </section>
