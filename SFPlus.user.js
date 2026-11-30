@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.2
+// @version      0.5.3
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -215,7 +215,11 @@
         const path = location.pathname;
         const account = getConnectedSailorId();
 
-        if (path === '/' || path === '/activity.html') {
+        if (
+            path === '/' ||
+            path === '/activity.html' ||
+            path === '/jeu.0.profil.votes.html'
+        ) {
             if (!account) return null;
 
             return {
@@ -224,7 +228,8 @@
                 account,
                 key: 'sailor-' + account,
                 home: path === '/',
-                activity: path === '/activity.html'
+                activity: path === '/activity.html',
+                votes: path === '/jeu.0.profil.votes.html'
             };
         }
 
@@ -243,7 +248,8 @@
             account,
             key: type + '-' + id,
             home: false,
-            activity: false
+            activity: false,
+            votes: false
         };
     }
 
@@ -2748,7 +2754,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.2
+                SF+ Communautaire — V.0.5.3
             </div>
 
         </section>
@@ -2857,10 +2863,14 @@
             spaceDescription.textContent =
                 'Mon activité — liée à mon profil';
 
+        } else if (viewed.votes) {
+            spaceDescription.textContent =
+                'Mes votes — liés à mon profil';
+
         } else if (viewed.type === 'sailor') {
             spaceDescription.textContent =
                 space
-                    ? 'Mon profil — accueil et activité inclus'
+                    ? 'Mon profil — accueil, activité et votes inclus'
                     : 'Profil communautaire n°' + viewed.id;
 
         } else {
