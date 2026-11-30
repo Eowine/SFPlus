@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.12
+// @version      0.5.13
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -79,6 +79,10 @@
     let htmlFrame = null;
     let overlayFrame = null;
     let overlayLinks = null;
+    let backgroundLinks = null;
+    let backgroundLinkItems = [];
+    let backgroundLinkTimer = null;
+    let backgroundLinkSignature = null;
 
     let currentHTMLPosition = 'background';
 
@@ -1199,6 +1203,16 @@
     // =====================================================
 
     function removeHTMLBackground() {
+        if (backgroundLinkTimer !== null) {
+            window.clearInterval(backgroundLinkTimer);
+            backgroundLinkTimer = null;
+        }
+        if (backgroundLinks) {
+            backgroundLinks.remove();
+            backgroundLinks = null;
+        }
+        backgroundLinkItems = [];
+        backgroundLinkSignature = null;
         if (overlayLinks) {
             overlayLinks.remove();
             overlayLinks = null;
@@ -1285,7 +1299,10 @@
     }
 
     function updateOverlayLinks(event) {
-        if (!overlayFrame || !overlayLinks || event.source !== overlayFrame.contentWindow || event.origin !== 'null') return;
+        if (event.origin !== 'null') return;
+        const foreground = overlayFrame && overlayLinks && event.source === overlayFrame.contentWindow;
+        const background = htmlFrame && backgroundLinks && event.source === htmlFrame.contentWindow;
+        if (!foreground && !background) return;
         const data = event.data;
         if (!data || data.type !== 'sfplus:overlay-links:v1' || !Array.isArray(data.links)) return;
         const valid = [];
@@ -1301,9 +1318,75 @@
             if (w < 1 || h < 1) continue;
             valid.push({href: url.href, label: typeof item.label === 'string' ? item.label.slice(0,180) : url.hostname, x, y, w, h});
         }
+        if (foreground) {
+            renderCreativeLinks(overlayLinks, valid);
+        } else {
+            backgroundLinkItems = valid;
+            refreshBackgroundLinks();
+        }
+    }
+
+    // Les liens arrière-plan ne doivent jamais passer par-dessus le jeu.
+    // On retire les rectangles des éléments natifs, même si leur fond est transparent.
+    function protectedBackgroundRects() {
+        const elements = new Set(document.querySelectorAll('#container,#contentContainer,#content,#game_header,#player_menu,#footer,#sfplus-interface'));
+        if (document.body) {
+            for (const element of document.body.children) {
+                if (element === htmlFrame || element === overlayFrame || element === backgroundLinks || element === overlayLinks) continue;
+                if (['SCRIPT','STYLE','LINK','TEMPLATE','NOSCRIPT'].includes(element.tagName)) continue;
+                if (element.id === 'animations' && !element.childElementCount) continue;
+                elements.add(element);
+            }
+        }
+        const rects = [];
+        for (const element of elements) {
+            const css = getComputedStyle(element);
+            if (css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) === 0 || css.pointerEvents === 'none') continue;
+            const r = element.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) rects.push(r);
+        }
+        return rects;
+    }
+
+    function subtractBackgroundRect(item, obstacle) {
+        const right = item.x + item.w, bottom = item.y + item.h;
+        const x1 = Math.max(item.x, obstacle.left), y1 = Math.max(item.y, obstacle.top);
+        const x2 = Math.min(right, obstacle.right), y2 = Math.min(bottom, obstacle.bottom);
+        if (x2 <= x1 || y2 <= y1) return [item];
+        return [
+            {...item, h: y1 - item.y},
+            {...item, y: y2, h: bottom - y2},
+            {...item, y: y1, w: x1 - item.x, h: y2 - y1},
+            {...item, x: x2, y: y1, w: right - x2, h: y2 - y1}
+        ].filter(r => r.w >= 1 && r.h >= 1);
+    }
+
+    function refreshBackgroundLinks() {
+        if (!backgroundLinks) return;
+        const obstacles = protectedBackgroundRects();
+        const visible = [];
+        for (const item of backgroundLinkItems) {
+            let parts = [item];
+            for (const obstacle of obstacles) {
+                parts = parts.flatMap(part => subtractBackgroundRect(part, obstacle)).slice(0, 300);
+                if (!parts.length) break;
+            }
+            for (const part of parts) {
+                if (visible.length >= 300) break;
+                visible.push(part);
+            }
+            if (visible.length >= 300) break;
+        }
+        const signature = JSON.stringify(visible);
+        if (signature === backgroundLinkSignature) return;
+        backgroundLinkSignature = signature;
+        renderCreativeLinks(backgroundLinks, visible);
+    }
+
+    function renderCreativeLinks(layer, valid) {
         // Réutiliser les liens : ne pas perdre le focus clavier lors d'une animation.
         valid.forEach((item, index) => {
-            let link = overlayLinks.children[index];
+            let link = layer.children[index];
             if (!link) {
                 link = document.createElement('a');
                 link.target = '_blank';
@@ -1312,7 +1395,7 @@
                 link.style.cssText = 'all:initial!important;position:absolute!important;display:block!important;box-sizing:border-box!important;pointer-events:auto!important;cursor:pointer!important;background:transparent!important;outline-offset:2px!important;';
                 link.addEventListener('focus', () => link.style.setProperty('outline', '2px solid #b69b79', 'important'));
                 link.addEventListener('blur', () => link.style.removeProperty('outline'));
-                overlayLinks.appendChild(link);
+                layer.appendChild(link);
             }
             link.href = item.href;
             link.title = item.href;
@@ -1321,21 +1404,21 @@
                 link.style.setProperty(key, val + 'px', 'important');
             }
         });
-        while (overlayLinks.children.length > valid.length) overlayLinks.lastElementChild.remove();
+        while (layer.children.length > valid.length) layer.lastElementChild.remove();
     }
 
     window.addEventListener('message', updateOverlayLinks);
+    window.addEventListener('resize', refreshBackgroundLinks);
+    window.addEventListener('scroll', refreshBackgroundLinks, true);
 
-    function createHTMLDocument(value, allowJS, foreground = false) {
+    function createHTMLDocument(value, allowJS) {
         const content = prepareHTML(value, allowJS);
         // En mode simple, le nonce autorise seulement le relais SF+, pas le JS créatif.
-        const nonce = foreground && !allowJS
+        const nonce = !allowJS
             ? Array.from(crypto.getRandomValues(new Uint8Array(18)), n => n.toString(16).padStart(2, '0')).join('')
             : '';
         const scriptPolicy = allowJS ? "'unsafe-inline'" : nonce ? "'nonce-" + nonce + "'" : "'none'";
-        const linkBridge = foreground
-            ? '<script' + (nonce ? ' nonce="' + nonce + '"' : '') + '>(' + reportOverlayLinks.toString() + ')();</script>'
-            : '';
+        const linkBridge = '<script' + (nonce ? ' nonce="' + nonce + '"' : '') + '>(' + reportOverlayLinks.toString() + ')();</script>';
 
         return `
             <!DOCTYPE html>
@@ -1403,7 +1486,7 @@
 
         frame.setAttribute(
             'sandbox',
-            (allowJS || foreground) ? 'allow-scripts' : ''
+            'allow-scripts'
         );
 
         frame.setAttribute('aria-hidden', 'true');
@@ -1432,7 +1515,7 @@
             display:block!important;
         `;
 
-        frame.srcdoc = createHTMLDocument(value, allowJS, foreground);
+        frame.srcdoc = createHTMLDocument(value, allowJS);
 
         if (foreground) {
             overlayFrame = frame;
@@ -1443,7 +1526,13 @@
             document.documentElement.appendChild(overlayLinks);
         } else {
             htmlFrame = frame;
+            backgroundLinks = document.createElement('div');
+            backgroundLinks.id = 'sfplus-background-links';
+            backgroundLinks.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;display:block!important;pointer-events:none!important;z-index:0!important;overflow:hidden!important;';
             document.documentElement.appendChild(frame);
+            document.documentElement.appendChild(backgroundLinks);
+            // Recalcul si la page change de taille ou ouvre une fenêtre sans défiler.
+            backgroundLinkTimer = window.setInterval(refreshBackgroundLinks, 150);
         }
     }
 
@@ -3224,7 +3313,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.12
+                SF+ Communautaire — V.0.5.13
             </div>
 
         </section>
