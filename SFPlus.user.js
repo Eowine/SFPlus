@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.5
+// @version      0.5.6
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -1900,13 +1900,17 @@
         ];
         const profileSectionHeadings = [
             profileBook + ' > h2',
-            profileOutfit + ' > h4', profileFriends + ' > h4',
             '#content .profile-column-2 > h2:has(+ .profile-clubs-list)',
             '#content .profile-column-2 > h2:has(+ #buying-dialog)',
             '#content .profile-column-2 > h2:has(+ .profile-wishlist)',
             '#content .profile-column-2 > h2:has(+ #commentaires)'
         ];
+        // Ces deux titres natifs ne possèdent pas de bandeau de fond.
+        const transparentProfileHeadings = [
+            profileOutfit + ' > h4', profileFriends + ' > h4'
+        ];
         const profileSectionText = [
+            ...transparentProfileHeadings,
             profileBook, profileBook + ' .pbook-discover-notice',
             profileOutfit, profileOutfit + ' .article_info',
             profileOutfit + ' .data', profileOutfit + ' .data > a',
@@ -1946,6 +1950,7 @@
         add(['#contentContainer', '#content'], background(mainPanel));
         add(profileSectionSurfaces, background(profileBlocks));
         add(profileSectionHeadings, background(profileHeadings));
+        add(transparentProfileHeadings, 'background-color:transparent!important;background-image:none!important;');
         add(profileSectionText, foreground(profileText));
         // Le réglage des boutons reste prioritaire sur les encadrés.
         add(nativeButtons, background(buttons) + foreground(buttonText));
@@ -2958,7 +2963,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.5
+                SF+ Communautaire — V.0.5.6
             </div>
 
         </section>
