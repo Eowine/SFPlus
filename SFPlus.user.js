@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.15
+// @version      0.5.17
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -52,7 +52,8 @@
         migrated030: false,
         migrated031: false,
         communityMode: 'full',
-        interfaceColors: {}
+        interfaceColors: {},
+        migratedInterface016: false
     };
 
     let settings = {
@@ -74,6 +75,8 @@
         profileBlocks: {label: 'Fond des encadrés du profil', fallback: '#ffffff'},
         profileHeadings: {label: 'Fond des titres du profil', fallback: '#e5e5e5'},
         profileText: {label: 'Texte des encadrés et titres', fallback: '#333333'},
+        statusBubble: {label: 'Fond de la bulle de statut', fallback: '#ffffff'},
+        statusBubbleText: {label: 'Texte de la bulle de statut', fallback: '#333333'},
         profileFriendNames: {label: 'Noms des amies', fallback: '#333333'}
     };
     let htmlFrame = null;
@@ -161,16 +164,16 @@
 
     function rememberInterfacePalette() {
         const library = readInterfacePalettes();
-        library.previous = normalizeInterfacePalette(settings.interfaceColors);
+        library.previous = getLocalInterfaceColors();
         GM_setValue(PALETTES_KEY, library);
     }
 
     function switchInterfacePalette(colors) {
         const next = normalizeInterfacePalette(colors);
-        const current = normalizeInterfacePalette(settings.interfaceColors);
+        const current = getLocalInterfaceColors();
         if (JSON.stringify(next) === JSON.stringify(current)) return false;
         rememberInterfacePalette();
-        settings.interfaceColors = next;
+        if (!setLocalInterfaceColors(next)) return false;
         saveSettings();
         applyInterfaceColors();
         refreshInterfaceColors();
@@ -562,6 +565,77 @@
     // CONFIGURATIONS LOCALES
     // =====================================================
 
+    // Les couleurs et la musique appartiennent au profil affiché, pas au navigateur entier.
+    function isProfilePage(space = getViewedSpace()) {
+        return !!space && space.type === 'sailor' && /^\/sailor-\d+(?:-[^/]+)?\/?$/i.test(location.pathname);
+    }
+
+    function canEditProfileSettings() {
+        return isProfilePage() && canCustomizeSpace();
+    }
+
+    function getLocalInterfaceColors() {
+        return normalizeInterfacePalette(getSpaceBackground().interfaceColors);
+    }
+
+    function setLocalInterfaceColors(colors) {
+        const space = getCurrentSpace();
+        if (!canEditProfileSettings() || !space) return false;
+        settings.backgrounds[space.key] = {
+            ...getSpaceBackground(space), interfaceColors: normalizeInterfacePalette(colors)
+        };
+        if (!settings.targets.includes(space.key)) settings.targets.push(space.key);
+        settings.enabled = true;
+        return true;
+    }
+
+    function migrateInterfaceColors() {
+        if (settings.migratedInterface016) return;
+        const account = getConnectedSailorId();
+        if (!account) return;
+        const key = 'sailor-' + account;
+        const old = normalizeInterfacePalette(settings.interfaceColors);
+        if (Object.keys(old).length) {
+            const background = normalizeBackground(settings.backgrounds[key]);
+            settings.backgrounds[key] = {...background, interfaceColors: {...old, ...background.interfaceColors}};
+            if (!settings.targets.includes(key)) settings.targets.push(key);
+            const library = readInterfacePalettes();
+            if (!library.saved.some(item => item.name === 'Couleurs avant V0.5.16')) {
+                library.saved.push({name: 'Couleurs avant V0.5.16', colors: old});
+                GM_setValue(PALETTES_KEY, library);
+            }
+        }
+        settings.interfaceColors = {};
+        settings.migratedInterface016 = true;
+        saveSettings();
+    }
+
+    function normalizeMusic(value) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+        const id = typeof value.id === 'string' ? value.id : '';
+        if (!(value.type === 'video' && /^[A-Za-z0-9_-]{11}$/.test(id)) &&
+            !(value.type === 'playlist' && /^[A-Za-z0-9_-]{1,100}$/.test(id))) return null;
+        return {type: value.type, id, autoplay: value.autoplay === true, loop: value.loop === true};
+    }
+
+    function parseMusicLink(value, autoplay, loop) {
+        if (value.length > 500) return null;
+        try {
+            const url = new URL(value);
+            if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+                !['youtube.com','www.youtube.com','m.youtube.com','youtu.be'].includes(url.hostname)) return null;
+            const list = url.searchParams.get('list');
+            const video = url.hostname === 'youtu.be' ? url.pathname.split('/')[1] :
+                (url.searchParams.get('v') || url.pathname.match(/^\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{11})\/?$/)?.[1]);
+            return normalizeMusic({type: list ? 'playlist' : 'video', id: list || video, autoplay, loop});
+        } catch { return null; }
+    }
+
+    function musicLink(music) {
+        if (!music) return '';
+        return music.type === 'playlist' ? 'https://www.youtube.com/playlist?list=' + music.id : 'https://www.youtube.com/watch?v=' + music.id;
+    }
+
     function normalizeBackground(saved = {}) {
         if (!saved || typeof saved !== 'object') {
             saved = {};
@@ -579,7 +653,9 @@
                     : '',
 
             useOverlay: saved.useOverlay === true,
-            darkMode: saved.darkMode === true
+            darkMode: saved.darkMode === true,
+            interfaceColors: normalizeInterfacePalette(saved.interfaceColors),
+            music: normalizeMusic(saved.music)
         };
     }
 
@@ -2135,7 +2211,9 @@
             interfaceStyleElement = null;
         }
 
-        const {hub, hubText, sfplusBar, sfplusBarText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText, profileFriendNames} = settings.interfaceColors;
+        const display = getDisplayConfiguration();
+        const colors = isProfilePage() && display.enabled ? normalizeInterfacePalette(display.interfaceColors) : {};
+        const {hub, hubText, sfplusBar, sfplusBarText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText, profileFriendNames, statusBubble, statusBubbleText} = colors;
 
         // Le bandeau SF+ appartient au Shadow DOM, pas au hub natif.
         const barColors = {
@@ -2149,10 +2227,8 @@
             if (value) host.style.setProperty(property, value);
             else host.style.removeProperty(property);
         });
-        // Les couleurs natives appartiennent à l'espace personnel Sailor.
-        // Le bandeau SF+ reste indépendant et disponible sur tout le site.
-        const colorSpace = getCurrentSpace();
-        if (!colorSpace || colorSpace.type !== 'sailor' || !canCustomizeSpace(colorSpace)) return;
+        // Sur un profil public, les couleurs sont celles de la Sailor visitée.
+        if (!isProfilePage() || !display.enabled || !Object.keys(colors).length) return;
 
         const rules = [];
         const hubSurfaces = [
@@ -2257,6 +2333,9 @@
         add(profileSectionText, foreground(profileText));
         // Seuls les pseudos sous les avatars des amies sont concernés.
         add([profileFriends + ' .amie > a.infos > .nom'], foreground(profileFriendNames));
+        // Ne pas confondre la bulle de statut et les commentaires.
+        add(['.bubble_special:not(.presentation-content *, #presentation *, #commentaires *) > .bloc'], background(statusBubble));
+        add(['.bubble_special:not(.presentation-content *, #presentation *, #commentaires *) > .texte'], foreground(statusBubbleText));
         // Le réglage des boutons reste prioritaire sur les encadrés.
         add(nativeButtons, background(buttons) + foreground(buttonText));
         if (buttons) {
@@ -2266,6 +2345,291 @@
         if (rules.length) {
             interfaceStyleElement = GM_addStyle(rules.join('\n'));
         }
+    }
+
+    // Lecteur contrôlé par SF+ : aucune iframe ni script supplémentaire dans les décors publiés.
+    const MUSIC_PREFS_KEY = 'SFPLUS_MUSIC_PREFERENCES';
+    const MUSIC_PANEL_ID = 'sfplus-music-panel';
+    const MUSIC_DOCK_ID = 'sfplus-music-dock';
+    let musicRuntime = null;
+
+    function musicPreferences() {
+        const raw = GM_getValue(MUSIC_PREFS_KEY, {}) || {};
+        return {
+            enabled: raw.enabled !== false,
+            volume: Number.isFinite(raw.volume) ? Math.max(0, Math.min(100, Math.round(raw.volume))) : 35
+        };
+    }
+
+    function saveMusicPreferences(changes) {
+        GM_setValue(MUSIC_PREFS_KEY, {...musicPreferences(), ...changes});
+    }
+
+    function removeMusic() {
+        if (!musicRuntime) return;
+        const current = musicRuntime;
+        musicRuntime = null;
+        current.observer.disconnect();
+        current.roomObserver?.disconnect();
+        window.removeEventListener('resize', current.layout);
+        window.removeEventListener('scroll', current.layout, true);
+        current.dock.remove();
+        current.panel.dispatchEvent(new Event('sfplus-music-dispose'));
+        current.panel.remove();
+        current.style.remove();
+    }
+
+    // Cette fonction est exécutée dans le contexte normal de la page, uniquement
+    // pour utiliser l'API officielle YT.Player. Aucun texte de personnalisation
+    // ni secret communautaire ne lui est transmis.
+    function youtubePlayerBridge(panelId, frameId) {
+        const panel = document.getElementById(panelId);
+        const frame = document.getElementById(frameId);
+        if (!panel || !frame) return;
+        let player = null, disposed = false, timer = null, attempts = 0, ready = false;
+        const status = text => { if (!disposed) panel.dataset.playerStatus = text; };
+        function dispose() {
+            disposed = true;
+            clearInterval(timer);
+            panel.removeEventListener('sfplus-music-volume', changeVolume);
+            panel.removeEventListener('sfplus-music-dispose', dispose);
+            if (player && typeof player.destroy === 'function') {
+                try { player.destroy(); } catch {}
+            }
+        }
+        function changeVolume() {
+            if (!ready || disposed) return;
+            const volume = Number(panel.dataset.requestVolume);
+            if (Number.isFinite(volume)) {
+                player.setVolume(Math.max(0, Math.min(100, Math.round(volume))));
+                if (volume > 0) player.unMute();
+                panel.dataset.actualVolume = String(volume);
+            }
+        }
+        function start() {
+            if (disposed || !panel.isConnected) { dispose(); return; }
+            if (!window.YT || typeof window.YT.Player !== 'function') {
+                if (++attempts >= 80) {
+                    clearInterval(timer);
+                    status('Commandes YouTube natives disponibles.');
+                }
+                return;
+            }
+            clearInterval(timer);
+            try {
+                player = new window.YT.Player(frameId, {
+                    events: {
+                        onReady(event) {
+                            if (disposed) return;
+                            player = event.target;
+                            ready = true;
+                            panel.dataset.apiReady = '1';
+                            changeVolume();
+                            status('Lecteur prêt.');
+                            const rect = frame.getBoundingClientRect();
+                            if (panel.dataset.autoplay === '1' && document.visibilityState === 'visible' &&
+                                rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth) {
+                                player.playVideo();
+                            }
+                            timer = setInterval(() => {
+                                if (disposed || !panel.isConnected) { dispose(); return; }
+                                try {
+                                    const v = player.isMuted() ? 0 : player.getVolume();
+                                    if (Number.isFinite(v)) panel.dataset.actualVolume = String(Math.round(v));
+                                } catch {}
+                            }, 1000);
+                        },
+                        onStateChange(event) {
+                            if (disposed) return;
+                            panel.dataset.playing = event.data === 1 ? '1' : '0';
+                            if (event.data === 1) status('Lecture en cours.');
+                            else if (event.data === 2) status('En pause.');
+                            else if (event.data === 0) status('Lecture terminée.');
+                        },
+                        onAutoplayBlocked() { status('Clique sur Lecture dans YouTube pour démarrer.'); },
+                        onError() { panel.dataset.playing = '0'; status('Vidéo indisponible ou intégration refusée par YouTube.'); }
+                    }
+                });
+            } catch { status('Commandes YouTube natives disponibles.'); }
+        }
+        panel.addEventListener('sfplus-music-volume', changeVolume);
+        panel.addEventListener('sfplus-music-dispose', dispose);
+        if (!window.YT || typeof window.YT.Player !== 'function') {
+            if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+                const api = document.createElement('script');
+                api.src = 'https://www.youtube.com/iframe_api';
+                (document.head || document.documentElement).appendChild(api);
+            }
+            timer = setInterval(start, 250);
+        } else start();
+    }
+
+    function applyMusic(config) {
+        const space = getViewedSpace();
+        const music = normalizeMusic(config.music);
+        const prefs = musicPreferences();
+        if (!isProfilePage(space) || !config.enabled || !music || !prefs.enabled) {
+            removeMusic();
+            return;
+        }
+        const signature = JSON.stringify([space.key, music]);
+        if (musicRuntime?.signature === signature && musicRuntime.panel.isConnected) return;
+        removeMusic();
+
+        const panel = document.createElement('section');
+        panel.id = MUSIC_PANEL_ID;
+        panel.setAttribute('aria-label', 'Ambiance musicale YouTube');
+        panel.dataset.autoplay = music.autoplay ? '1' : '0';
+        panel.dataset.requestVolume = String(prefs.volume);
+        const frame = document.createElement('iframe');
+        frame.id = 'sfplus-music-youtube-player';
+        frame.width = '240'; frame.height = '200';
+        frame.title = 'Lecteur YouTube du profil';
+        frame.allow = 'autoplay; encrypted-media; fullscreen';
+        frame.allowFullscreen = true;
+        frame.referrerPolicy = 'strict-origin-when-cross-origin';
+        const params = new URLSearchParams({enablejsapi:'1', origin:location.origin,
+            autoplay:'0', loop:music.loop ? '1' : '0', controls:'1', playsinline:'1'});
+        if (music.type === 'playlist') params.set('list', music.id);
+        else if (music.loop) params.set('playlist', music.id);
+        frame.src = 'https://www.youtube.com/embed/' + (music.type === 'playlist' ? 'videoseries' : music.id) + '?' + params;
+
+        const header = document.createElement('div'); header.className = 'sfplus-music-header';
+        const headset = document.createElement('button'); headset.type = 'button';
+        headset.className = 'sfplus-music-headset'; headset.title = 'Ambiance musicale — réglages du volume';
+        headset.setAttribute('aria-label', headset.title); headset.setAttribute('aria-expanded', 'false');
+        const icon = document.createElement('img');
+        icon.src = 'https://ik.imagekit.io/eowinesf/K.Icone%20casque.png?updatedAt=1795424659652';
+        icon.alt = ''; icon.width = 56; icon.height = 56;
+        headset.append(icon);
+        const label = document.createElement('span'); label.textContent = 'Ambiance musicale';
+        const disable = document.createElement('button'); disable.type = 'button';
+        disable.className = 'sfplus-music-disable'; disable.textContent = '×';
+        disable.title = 'Désactiver les musiques SF+ sur ce navigateur';
+        disable.setAttribute('aria-label', disable.title);
+        header.append(label, disable);
+        const dock = document.createElement('div'); dock.id = MUSIC_DOCK_ID;
+        const controls = document.createElement('div'); controls.className = 'sfplus-music-controls'; controls.hidden = true;
+        controls.id = 'sfplus-music-volume-controls';
+        headset.setAttribute('aria-controls', controls.id);
+        const volumeLabel = document.createElement('label'); volumeLabel.textContent = 'Volume personnel ';
+        const volume = document.createElement('input'); volume.type = 'range'; volume.min = '0'; volume.max = '100'; volume.value = String(prefs.volume); volume.disabled = true;
+        const percent = document.createElement('span'); percent.textContent = prefs.volume + ' %';
+        volumeLabel.append(volume, percent); controls.append(volumeLabel);
+        const status = document.createElement('div'); status.className = 'sfplus-music-status';
+        status.textContent = 'YouTube · utilise les commandes du lecteur.';
+        status.setAttribute('role','status');
+        dock.append(headset, controls);
+        panel.append(header, frame, status);
+        const style = GM_addStyle(`
+            #${MUSIC_PANEL_ID} { box-sizing:border-box!important;width:260px!important;padding:9px!important;border:1px solid #b5b5b5!important;border-radius:7px!important;background:#f4f4f4!important;color:#333!important;font:12px Arial,sans-serif!important;box-shadow:0 3px 12px #0002!important;pointer-events:auto!important;z-index:2147483647!important; }
+            #${MUSIC_PANEL_ID} iframe { display:block!important;width:240px!important;height:200px!important;border:0!important;margin:0!important; }
+            #${MUSIC_PANEL_ID} .sfplus-music-header { display:flex!important;align-items:center!important;gap:8px!important;margin-bottom:6px!important; }
+            #${MUSIC_PANEL_ID} .sfplus-music-header > span { flex:1!important;font-weight:bold!important; }
+            #${MUSIC_PANEL_ID} button { background:transparent!important;color:#333!important;border:0!important;cursor:pointer!important;padding:0!important;box-shadow:none!important; }
+            #${MUSIC_PANEL_ID} .sfplus-music-disable { font-size:22px!important; }
+            #${MUSIC_DOCK_ID} { box-sizing:border-box!important;width:72px!important;height:72px!important;position:fixed;z-index:2147483646!important;overflow:visible!important;pointer-events:none!important;font:12px Arial,sans-serif!important;color:#333!important; }
+            #${MUSIC_DOCK_ID}[hidden], #${MUSIC_DOCK_ID} .sfplus-music-controls[hidden] { display:none!important; }
+            #${MUSIC_DOCK_ID}[data-fallback="1"] { position:relative!important;left:auto!important;top:auto!important;flex:0 0 72px!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-headset { box-sizing:border-box!important;position:relative!important;display:grid!important;place-items:center!important;width:72px!important;height:72px!important;min-width:72px!important;min-height:72px!important;max-width:none!important;max-height:none!important;margin:0!important;padding:7px!important;border:1px solid #fff9!important;border-radius:18px!important;background:rgba(255,255,255,.92)!important;color:#333!important;line-height:1!important;box-shadow:0 3px 12px #0004!important;cursor:pointer!important;pointer-events:auto!important;overflow:visible!important;appearance:none!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-headset:hover { background:#fff!important;box-shadow:0 3px 15px #0006!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-headset:focus-visible { outline:2px solid #777!important;outline-offset:3px!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-headset img { display:block!important;position:relative!important;width:56px!important;height:56px!important;max-width:none!important;max-height:none!important;object-fit:contain!important;object-position:center!important;margin:0!important;padding:0!important;border:0!important; }
+            #${MUSIC_DOCK_ID}[data-playing="1"] .sfplus-music-headset::before, #${MUSIC_DOCK_ID}[data-playing="1"] .sfplus-music-headset::after { content:'';position:absolute;inset:5px;border:2px solid transparent;border-left-color:#fff;border-right-color:#fff;border-radius:50%;pointer-events:none;filter:drop-shadow(0 0 1px #333);animation:sfplus-music-wave 1.8s ease-out infinite; }
+            #${MUSIC_DOCK_ID}[data-playing="1"] .sfplus-music-headset::after { animation-delay:.9s; }
+            @keyframes sfplus-music-wave { from{transform:scale(.85);opacity:.85} to{transform:scale(1.4);opacity:0} }
+            @media (prefers-reduced-motion:reduce) { #${MUSIC_DOCK_ID} .sfplus-music-headset::before,#${MUSIC_DOCK_ID} .sfplus-music-headset::after { animation:none!important; } }
+            #${MUSIC_DOCK_ID} .sfplus-music-controls:not([hidden]) { box-sizing:border-box!important;display:block!important;position:absolute!important;top:calc(100% + 10px)!important;right:0!important;width:210px!important;max-width:calc(100vw - 24px)!important;padding:12px!important;background:#f4f4f4!important;color:#333!important;border:1px solid #b5b5b5!important;border-radius:7px!important;box-shadow:0 3px 12px #0003!important;pointer-events:auto!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-controls label { display:block!important;color:#333!important;font:12px Arial,sans-serif!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-controls input { display:block!important;width:100%!important;margin:8px 0 4px!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-controls span { color:#333!important; }
+            #${MUSIC_PANEL_ID} .sfplus-music-status { margin-top:5px!important;font-size:10px!important;overflow-wrap:anywhere!important; }
+        `);
+        // Ancrage au cadre visible de la chambre, pas au décor qui défile à l'intérieur.
+        function findRoom() {
+            return document.querySelector('#content > .blocAvatar.blocAvatarPaysage .large_room') ||
+                document.querySelector('#content > .blocAvatar.blocAvatarPaysage') ||
+                document.querySelector('#content > .blocAvatar');
+        }
+        function layout() {
+            const central = document.querySelector('#contentContainer') || document.querySelector('#content');
+            const rect = central?.getBoundingClientRect();
+            const margin = rect ? window.innerWidth - rect.right : 0;
+            // En l'absence de marge suffisante, le lecteur est dans le flux et ne masque pas le jeu.
+            if (margin >= 276 && window.innerHeight >= 330) {
+                Object.assign(panel.style,{position:'fixed',right:'8px',bottom:'12px',margin:'0'});
+            } else {
+                Object.assign(panel.style,{position:'relative',right:'auto',bottom:'auto',margin:'12px auto'});
+            }
+            const room = findRoom();
+            const bounds = room?.getBoundingClientRect();
+            if (bounds && bounds.width >= 96 && bounds.height >= 96) {
+                // Le bouton suit le coin de la chambre au défilement sans modifier sa structure.
+                if (dock.parentNode !== document.documentElement) document.documentElement.appendChild(dock);
+                dock.dataset.fallback = '0';
+                const right = Math.min(bounds.right, window.innerWidth);
+                const left = Math.max(bounds.left, 0);
+                const top = bounds.top + 12;
+                const x = right - 12 - 72;
+                dock.hidden = right - left < 96 || top < 0 || top + 72 > window.innerHeight || x < left;
+                if (!dock.hidden) {
+                    dock.style.left = x + 'px';
+                    dock.style.top = top + 'px';
+                } else {
+                    controls.hidden = true;
+                    headset.setAttribute('aria-expanded', 'false');
+                }
+            } else {
+                // Repli si une variante du profil n'affiche pas de chambre mesurable.
+                dock.dataset.fallback = '1';
+                dock.hidden = false;
+                if (dock.parentNode !== header) header.prepend(dock);
+            }
+        }
+        document.body.appendChild(panel);
+        layout();
+        window.addEventListener('resize', layout);
+        window.addEventListener('scroll', layout, {capture:true, passive:true});
+        const roomObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(layout) : null;
+        const initialRoom = findRoom();
+        if (initialRoom) roomObserver?.observe(initialRoom);
+        const initialCentral = document.querySelector('#contentContainer') || document.querySelector('#content');
+        if (initialCentral && initialCentral !== initialRoom) roomObserver?.observe(initialCentral);
+        headset.addEventListener('click', () => {
+            controls.hidden = !controls.hidden;
+            headset.setAttribute('aria-expanded', String(!controls.hidden));
+        });
+        disable.addEventListener('click', () => {
+            saveMusicPreferences({enabled:false});
+            get('sfplus-music-allow').checked = false;
+            removeMusic();
+        });
+        volume.addEventListener('input', () => {
+            const value = Number(volume.value);
+            saveMusicPreferences({volume:value});
+            percent.textContent = value + ' %';
+            panel.dataset.requestVolume = String(value);
+            panel.dispatchEvent(new Event('sfplus-music-volume'));
+        });
+        const observer = new MutationObserver(() => {
+            dock.dataset.playing = panel.dataset.playing === '1' ? '1' : '0';
+            volume.disabled = panel.dataset.apiReady !== '1';
+            if (panel.dataset.playerStatus) status.textContent = panel.dataset.playerStatus;
+            if (panel.dataset.actualVolume !== undefined) {
+                const value = Number(panel.dataset.actualVolume);
+                if (Number.isFinite(value) && value >= 0 && value <= 100) {
+                    if (document.activeElement !== volume) volume.value = String(value);
+                    percent.textContent = value + ' %';
+                    if (musicPreferences().volume !== value) saveMusicPreferences({volume:value});
+                }
+            }
+        });
+        observer.observe(panel,{attributes:true,attributeFilter:['data-api-ready','data-player-status','data-actual-volume','data-playing']});
+        musicRuntime = {signature,panel,dock,style,observer,roomObserver,layout};
+        const bridge = document.createElement('script');
+        bridge.textContent = '(' + youtubePlayerBridge.toString() + ')(' + JSON.stringify(panel.id) + ',' + JSON.stringify(frame.id) + ');';
+        (document.head || document.documentElement).appendChild(bridge);
+        bridge.remove();
     }
 
     function applyAppearance() {
@@ -2293,6 +2657,7 @@
             }
 
             applyInterfaceColors();
+            applyMusic(config);
             return;
         }
 
@@ -2360,6 +2725,7 @@
         }
 
         applyInterfaceColors();
+        applyMusic(config);
     }
 
     // =====================================================
@@ -2624,8 +2990,15 @@
                 min-height:30px;
             }
 
-            #sfplus-option-interface {
+            #sfplus-option-interface,
+            #sfplus-option-music {
                 grid-column:1/-1;
+            }
+
+            #sfplus-option-music {
+                min-height:46px;
+                padding:10px 12px;
+                line-height:1.35;
             }
 
             .sfplus-palette-library {
@@ -3038,6 +3411,7 @@
                     Couleurs de l'interface
                 </button>
 
+                <button class="sfplus-option" id="sfplus-option-music">Ambiance musicale</button>
                 <button class="sfplus-option"
                     id="sfplus-option-reset">
                     Fond original
@@ -3166,7 +3540,7 @@
             <div class="sfplus-editor" id="sfplus-editor-interface" hidden>
                 <strong>Couleurs de l'interface</strong>
                 <div class="sfplus-note">
-                    Réglages locaux sur ton profil, ton accueil, ton activité, tes votes, ta messagerie et ta liste d’amies. Seul le bandeau SF+ est personnalisé partout.
+                    Réglages propres à ton profil, visibles par les visiteurs SF+ après publication. Les autres pages conservent leurs couleurs originales (hors Mode Sombre).
                     Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
                     La pipette prélève une couleur. Sur Firefox : clic sur un fond uni, Maj + clic pour le texte ; tu peux aussi coller un code hexadécimal.
                 </div>
@@ -3202,6 +3576,18 @@
                 </button>
             </div>
 
+            <div class="sfplus-editor" id="sfplus-editor-music" hidden>
+                <strong>Ambiance musicale du profil</strong>
+                <label for="sfplus-music-link">Vidéo ou playlist YouTube (une seule)</label>
+                <input type="url" id="sfplus-music-link" maxlength="500" placeholder="https://www.youtube.com/..." autocomplete="off">
+                <label><input type="checkbox" id="sfplus-music-autoplay"> Lecture automatique si autorisée</label>
+                <label><input type="checkbox" id="sfplus-music-loop" checked> Lecture en boucle</label>
+                <button type="button" class="sfplus-button" id="sfplus-music-save">Enregistrer la musique</button>
+                <button type="button" class="sfplus-button" id="sfplus-music-remove">Retirer la musique</button>
+                <div class="sfplus-note">Publie ensuite ton profil. Le lecteur YouTube reste visible et les visiteurs peuvent refuser la musique.</div>
+            </div>
+            <label style="display:block;margin-top:8px"><input type="checkbox" id="sfplus-music-allow"> Autoriser les ambiances musicales YouTube (préférence locale)</label>
+            <div class="sfplus-note">Le lecteur se connecte à YouTube si cette option est activée.</div>
             <div id="sfplus-message" role="status"></div>
 
             <section class="sfplus-community">
@@ -3363,7 +3749,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.15
+                SF+ Communautaire — V.0.5.17
             </div>
 
         </section>
@@ -3392,6 +3778,8 @@
     const resetOption = get('sfplus-option-reset');
     const interfaceOption = get('sfplus-option-interface');
     const interfaceEditor = get('sfplus-editor-interface');
+    const musicOption = get('sfplus-option-music');
+    const musicEditor = get('sfplus-editor-music');
 
     const imageEditor = get('sfplus-editor-image');
     const colorEditor = get('sfplus-editor-color');
@@ -3565,6 +3953,12 @@
             button.disabled = !authorized;
         });
 
+        interfaceOption.disabled = !canEditProfileSettings();
+        musicOption.disabled = !canEditProfileSettings();
+        if (!canEditProfileSettings()) {
+            interfaceEditor.hidden = true;
+            musicEditor.hidden = true;
+        }
         retryAccess.hidden = true;
         accessDescription.textContent = '';
 
@@ -3882,23 +4276,26 @@
 
     function refreshInterfaceColors() {
         refreshPaletteLibrary();
+        const colors = getLocalInterfaceColors();
         Object.entries(INTERFACE_COLOR_FIELDS).forEach(([key, field]) => {
             const input = get('sfplus-interface-' + key);
             const reset = get('sfplus-interface-reset-' + key);
-            input.value = settings.interfaceColors[key] ||
+            input.value = colors[key] ||
                 (host.classList.contains('sfplus-dark') && field.fallbackDark
                     ? field.fallbackDark : field.fallback);
             const hex = get('sfplus-interface-hex-' + key);
             hex.value = input.value;
             hex.removeAttribute('aria-invalid');
-            reset.disabled = !settings.interfaceColors[key];
-            input.title = settings.interfaceColors[key] || 'Couleur originale';
+            reset.disabled = !colors[key];
+            input.title = colors[key] || 'Couleur originale';
         });
     }
 
     function closeEditors() {
         stopColorPick();
         interfaceEditor.hidden = true;
+        musicEditor.hidden = true;
+        musicOption.classList.remove('active');
         interfaceOption.classList.remove('active');
         interfaceOption.setAttribute('aria-expanded', 'false');
         imageEditor.hidden = true;
@@ -3921,6 +4318,7 @@
 
         refreshHTMLPosition();
         refreshInterfaceColors();
+        refreshMusicEditor();
 
         toggleBackgroundsButton.textContent =
             settings.enabled
@@ -4001,6 +4399,7 @@
     );
 
     interfaceOption.addEventListener('click', () => {
+        if (!canEditProfileSettings()) return;
         const wasOpen = !interfaceEditor.hidden;
         closeEditors();
         if (wasOpen) return;
@@ -4010,14 +4409,51 @@
         interfaceOption.setAttribute('aria-expanded', 'true');
     });
 
+    function refreshMusicEditor() {
+        const music = getSpaceBackground().music;
+        get('sfplus-music-link').value = musicLink(music);
+        get('sfplus-music-autoplay').checked = music?.autoplay === true;
+        get('sfplus-music-loop').checked = music ? music.loop : true;
+        get('sfplus-music-allow').checked = musicPreferences().enabled;
+    }
+
+    musicOption.addEventListener('click', () => {
+        if (!canEditProfileSettings()) return;
+        const wasOpen = !musicEditor.hidden;
+        closeEditors();
+        if (wasOpen) return;
+        refreshMusicEditor();
+        musicEditor.hidden = false;
+        musicOption.classList.add('active');
+    });
+
+    function saveLocalMusic(music) {
+        const space = getCurrentSpace();
+        if (!space || !canEditProfileSettings()) return;
+        settings.backgrounds[space.key] = {...getSpaceBackground(space), music};
+        if (!settings.targets.includes(space.key)) settings.targets.push(space.key);
+        finishLocalSave(music ? 'Musique enregistrée. Publie ton profil pour la partager.' : 'Musique retirée. Publie ton profil pour appliquer le retrait.');
+    }
+    get('sfplus-music-save').addEventListener('click', () => {
+        const value = get('sfplus-music-link').value.trim();
+        const music = parseMusicLink(value, get('sfplus-music-autoplay').checked, get('sfplus-music-loop').checked);
+        if (!music) { message.textContent = 'Lien vidéo ou playlist YouTube invalide.'; return; }
+        saveLocalMusic(music);
+    });
+    get('sfplus-music-remove').addEventListener('click', () => saveLocalMusic(null));
+    get('sfplus-music-allow').addEventListener('change', () => {
+        saveMusicPreferences({enabled: get('sfplus-music-allow').checked});
+        applyMusic(getDisplayConfiguration());
+    });
+
     Object.keys(INTERFACE_COLOR_FIELDS).forEach(key => {
         const input = get('sfplus-interface-' + key);
         const reset = get('sfplus-interface-reset-' + key);
         const hex = get('sfplus-interface-hex-' + key);
         const pipette = get('sfplus-interface-pick-' + key);
         const update = () => {
-            if (!validateColor(input.value)) return;
-            settings.interfaceColors[key] = input.value;
+            if (!canEditProfileSettings() || !validateColor(input.value)) return;
+            if (!setLocalInterfaceColors({...getLocalInterfaceColors(), [key]: input.value})) return;
             hex.value = input.value;
             hex.removeAttribute('aria-invalid');
             reset.disabled = false;
@@ -4048,7 +4484,10 @@
             update();
         }));
         reset.addEventListener('click', () => {
-            delete settings.interfaceColors[key];
+            if (!canEditProfileSettings()) return;
+            const colors = getLocalInterfaceColors();
+            delete colors[key];
+            if (!setLocalInterfaceColors(colors)) return;
             saveSettings();
             applyInterfaceColors();
             refreshInterfaceColors();
@@ -4074,7 +4513,7 @@
         const library = readInterfacePalettes();
         const index = library.saved.findIndex(entry => entry.name === name);
         if (index >= 0 && !confirm('Remplacer la palette « ' + name + ' » ?')) return;
-        const entry = {name, colors: normalizeInterfacePalette(settings.interfaceColors)};
+        const entry = {name, colors: getLocalInterfaceColors()};
         if (index >= 0) library.saved[index] = entry;
         else library.saved.push(entry);
         GM_setValue(PALETTES_KEY, library);
@@ -4115,7 +4554,7 @@
     });
 
     get('sfplus-interface-reset-all').addEventListener('click', () => {
-        if (!Object.keys(settings.interfaceColors).length) return;
+        if (!canEditProfileSettings() || !Object.keys(getLocalInterfaceColors()).length) return;
         if (!confirm('Restaurer les couleurs originales ? Tes palettes enregistrées seront conservées et tes couleurs actuelles pourront être récupérées.')) return;
         switchInterfacePalette({});
         paletteStatus.textContent = 'Couleurs originales restaurées. Tu peux récupérer les précédentes.';
@@ -4468,7 +4907,7 @@
 
         verificationSequence++;
 
-        if (Object.keys(settings.interfaceColors).length) rememberInterfacePalette();
+        if (Object.keys(getLocalInterfaceColors()).length) rememberInterfacePalette();
         settings = {
             ...DEFAULTS,
             targets: [],
@@ -4476,6 +4915,7 @@
             darkSpaces: [],
             migrated030: true,
             migrated031: true,
+            migratedInterface016: true,
             communityMode: settings.communityMode
         };
 
@@ -4623,6 +5063,7 @@
         };
 
         normalizeSettings();
+        migrateInterfaceColors();
 
         currentHTMLPosition = 'background';
 
@@ -4654,6 +5095,7 @@
     // INITIALISATION
     // =====================================================
 
+    migrateInterfaceColors();
     verifyCurrentClub();
     refreshPublicCreation();
     refreshPanel();
