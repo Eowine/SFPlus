@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.27
+// @version      0.5.28
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -2839,7 +2839,11 @@
         const volumeLabel = document.createElement('label'); volumeLabel.textContent = 'Volume personnel ';
         const volume = document.createElement('input'); volume.type = 'range'; volume.min = '0'; volume.max = '100'; volume.value = String(prefs.volume); volume.disabled = true;
         const percent = document.createElement('span'); percent.textContent = prefs.volume + ' %';
-        volumeLabel.append(volume, percent); controls.append(volumeLabel);
+        const closeVolume = document.createElement('button'); closeVolume.type = 'button';
+        closeVolume.className = 'sfplus-music-close-volume'; closeVolume.textContent = '×';
+        closeVolume.title = 'Fermer le volume personnel';
+        closeVolume.setAttribute('aria-label', closeVolume.title);
+        volumeLabel.append(volume, percent); controls.append(closeVolume, volumeLabel);
         const status = document.createElement('div'); status.className = 'sfplus-music-status';
         status.textContent = 'YouTube · utilise les commandes du lecteur.';
         status.setAttribute('role','status');
@@ -2865,6 +2869,9 @@
             @keyframes sfplus-music-wave { from{transform:scale(.85);opacity:.85} to{transform:scale(1.4);opacity:0} }
             @media (prefers-reduced-motion:reduce) { #${MUSIC_DOCK_ID} .sfplus-music-headset::before,#${MUSIC_DOCK_ID} .sfplus-music-headset::after { animation:none!important; } }
             #${MUSIC_DOCK_ID} .sfplus-music-controls:not([hidden]) { box-sizing:border-box!important;display:block!important;position:absolute!important;top:calc(100% + 10px)!important;right:0!important;width:210px!important;max-width:calc(100vw - 24px)!important;padding:12px!important;background:#f4f4f4!important;color:#333!important;border:1px solid #b5b5b5!important;border-radius:7px!important;box-shadow:0 3px 12px #0003!important;pointer-events:auto!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-close-volume { box-sizing:border-box!important;position:absolute!important;top:3px!important;right:4px!important;display:grid!important;place-items:center!important;width:24px!important;height:24px!important;min-width:24px!important;min-height:24px!important;margin:0!important;padding:0!important;border:0!important;border-radius:4px!important;background:transparent!important;color:#555!important;font:20px/1 Arial,sans-serif!important;box-shadow:none!important;text-shadow:none!important;cursor:pointer!important;pointer-events:auto!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-close-volume:hover { background:#dedede!important;color:#222!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-close-volume:focus-visible { outline:2px solid #777!important;outline-offset:1px!important; }
             #${MUSIC_DOCK_ID} .sfplus-music-controls label { display:block!important;color:#333!important;font:12px Arial,sans-serif!important; }
             #${MUSIC_DOCK_ID} .sfplus-music-controls input { display:block!important;width:100%!important;margin:8px 0 4px!important; }
             #${MUSIC_DOCK_ID} .sfplus-music-controls span { color:#333!important; }
@@ -2969,6 +2976,11 @@
             showVolume(true);
         });
         volumeButton.addEventListener('click', () => showVolume(controls.hidden));
+        closeVolume.addEventListener('click', event => {
+            event.stopPropagation();
+            showVolume(false);
+            if (!dock.hidden) headset.focus({preventScroll:true});
+        });
         disable.addEventListener('click', () => {
             saveMusicPreferences({enabled:false});
             get('sfplus-music-allow').checked = false;
@@ -4123,7 +4135,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.27
+                SF+ Communautaire — V.0.5.28
             </div>
 
         </section>
