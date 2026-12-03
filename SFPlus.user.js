@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.20
+// @version      0.5.22
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -582,10 +582,19 @@
         return isAppearancePage() && canCustomizeSpace();
     }
 
-    // Les couleurs du hub suivent le club aussi dans ses topics.
-    // La musique reste réservée aux pages d'accueil et de profil.
+    // Les pages personnelles reconnues partagent le hub et la musique du profil.
+    // Aucun autre profil ni aucune page générale ne reçoit cette palette personnelle.
+    function isLinkedProfilePage(space = getViewedSpace()) {
+        return !!space && space.type === 'sailor' && !!space.account &&
+            space.id === space.account && !!(
+                space.home || space.activity || space.votes || space.messaging || space.friends
+            );
+    }
+
+    // Les couleurs du hub suivent aussi le club dans ses topics.
+    // Le réglage musical reste réservé à l’accueil ; la lecture suit les pages du même espace.
     function isInterfacePage(space = getViewedSpace()) {
-        return isProfilePage(space) || space?.type === 'club';
+        return isProfilePage(space) || isLinkedProfilePage(space) || space?.type === 'club';
     }
 
     function canEditInterfaceSettings() {
@@ -2344,6 +2353,13 @@
                 'background-color:color-mix(in srgb,' + hub + ' 75%, ' + (hubText || '#777777') + ')!important;' +
                 'box-shadow:inset 0 -3px 0 ' + (hubText || '#777777') + '!important;');
         }
+        // Sur les pages associées au profil, seuls le hub et le bandeau SF+
+        // héritent des couleurs : ne pas recolorer le contenu de la messagerie,
+        // de l'accueil, des votes, de l'activité ou de la liste des amies.
+        if (isLinkedProfilePage()) {
+            if (rules.length) interfaceStyleElement = GM_addStyle(rules.join('\n'));
+            return;
+        }
         add(['#contentContainer', '#content'], background(mainPanel));
         add(profileSectionSurfaces, background(profileBlocks));
         add(profileSectionHeadings, background(profileHeadings));
@@ -2420,14 +2436,83 @@
     // Cette fonction est exécutée dans le contexte normal de la page, uniquement
     // pour utiliser l'API officielle YT.Player. Aucun texte de personnalisation
     // ni secret communautaire ne lui est transmis.
-    function youtubePlayerBridge(panelId, frameId) {
+    function youtubePlayerBridge(panelId, frameId, signature, music) {
         const panel = document.getElementById(panelId);
         const frame = document.getElementById(frameId);
         if (!panel || !frame) return;
         let player = null, disposed = false, timer = null, attempts = 0, ready = false;
         const status = text => { if (!disposed) panel.dataset.playerStatus = text; };
+        // Un seul point de reprise par onglet, jamais transmis au serveur.
+        const resumeKey = 'SFPLUS_MUSIC_RESUME_V1';
+        const resumeMaxAge = 2 * 60 * 60 * 1000;
+        let hasPlayed = false;
+        let ended = false;
+        function readResume() {
+            try {
+                const record = JSON.parse(sessionStorage.getItem(resumeKey) || 'null');
+                if (!record || record.signature !== signature ||
+                    !Number.isFinite(record.savedAt) || Date.now() - record.savedAt > resumeMaxAge ||
+                    record.savedAt > Date.now() ||
+                    !Number.isFinite(record.seconds) || record.seconds < 0 ||
+                    !Number.isSafeInteger(record.index) || record.index < 0 ||
+                    typeof record.playing !== 'boolean') return null;
+                return record;
+            } catch { return null; }
+        }
+        function forgetResume() {
+            try {
+                if (readResume()) sessionStorage.removeItem(resumeKey);
+            } catch {}
+        }
+        function saveResume() {
+            if (!ready || disposed || !hasPlayed || ended) return;
+            try {
+                const state = player.getPlayerState();
+                if (state !== 1 && state !== 2) return;
+                const seconds = player.getCurrentTime();
+                const index = music.type === 'playlist' ? player.getPlaylistIndex() : 0;
+                if (!Number.isFinite(seconds) || seconds < 0 ||
+                    !Number.isSafeInteger(index) || index < 0) return;
+                sessionStorage.setItem(resumeKey, JSON.stringify({
+                    signature, seconds, index, playing: state === 1, savedAt: Date.now()
+                }));
+            } catch {}
+        }
+        function saveWhenHidden() {
+            if (document.visibilityState === 'hidden') saveResume();
+        }
+        function restorePlayback(canAutoplay) {
+            const previous = readResume();
+            if (!previous) {
+                if (panel.dataset.autoplay === '1' && canAutoplay) player.playVideo();
+                return;
+            }
+            // Les méthodes officielles restaurent l'index ET le temps, sans
+            // détourner les commandes natives ni les permissions d'autoplay.
+            const play = previous.playing && canAutoplay;
+            try {
+                if (music.type === 'playlist') {
+                    const options = {listType:'playlist', list:music.id,
+                        index:previous.index, startSeconds:previous.seconds};
+                    if (play) player.loadPlaylist(options);
+                    else player.cuePlaylist(options);
+                } else {
+                    const options = {videoId:music.id, startSeconds:previous.seconds};
+                    if (play) player.loadVideoById(options);
+                    else player.cueVideoById(options);
+                }
+                player.setLoop(music.loop);
+            } catch {
+                // Si l'API ne permet pas la reprise, le lecteur natif reste utilisable.
+                status('Reprise indisponible. Utilise les commandes YouTube.');
+            }
+        }
         function dispose() {
+            if (disposed) return;
+            saveResume();
             disposed = true;
+            window.removeEventListener('pagehide', saveResume);
+            document.removeEventListener('visibilitychange', saveWhenHidden);
             clearInterval(timer);
             panel.removeEventListener('sfplus-music-volume', changeVolume);
             panel.removeEventListener('sfplus-music-dispose', dispose);
@@ -2465,24 +2550,44 @@
                             changeVolume();
                             status('Lecteur prêt.');
                             const rect = frame.getBoundingClientRect();
-                            if (panel.dataset.autoplay === '1' && document.visibilityState === 'visible' &&
-                                rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth) {
-                                player.playVideo();
-                            }
+                            const canAutoplay = document.visibilityState === 'visible' &&
+                                rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
+                            restorePlayback(canAutoplay);
                             timer = setInterval(() => {
                                 if (disposed || !panel.isConnected) { dispose(); return; }
                                 try {
                                     const v = player.isMuted() ? 0 : player.getVolume();
                                     if (Number.isFinite(v)) panel.dataset.actualVolume = String(Math.round(v));
                                 } catch {}
+                                saveResume();
                             }, 1000);
                         },
                         onStateChange(event) {
                             if (disposed) return;
                             panel.dataset.playing = event.data === 1 ? '1' : '0';
-                            if (event.data === 1) status('Lecture en cours.');
-                            else if (event.data === 2) status('En pause.');
-                            else if (event.data === 0) status('Lecture terminée.');
+                            if (event.data === 1) {
+                                hasPlayed = true;
+                                ended = false;
+                                status('Lecture en cours.');
+                                saveResume();
+                            } else if (event.data === 2) {
+                                status('En pause.');
+                                saveResume();
+                            } else if (event.data === 0) {
+                                status('Lecture terminée.');
+                                // Une playlist peut passer par l'état terminé entre deux titres.
+                                // Ne supprimer la reprise qu'à la vraie fin, hors boucle.
+                                if (!music.loop) {
+                                    try {
+                                        const list = music.type === 'playlist' ? player.getPlaylist() : null;
+                                        if (music.type === 'video' || (Array.isArray(list) && list.length > 0 &&
+                                            player.getPlaylistIndex() === list.length - 1)) {
+                                            ended = true;
+                                            forgetResume();
+                                        }
+                                    } catch {}
+                                }
+                            }
                         },
                         onAutoplayBlocked() { status('Clique sur Lecture dans YouTube pour démarrer.'); },
                         onError() { panel.dataset.playing = '0'; status('Vidéo indisponible ou intégration refusée par YouTube.'); }
@@ -2492,6 +2597,8 @@
         }
         panel.addEventListener('sfplus-music-volume', changeVolume);
         panel.addEventListener('sfplus-music-dispose', dispose);
+        window.addEventListener('pagehide', saveResume);
+        document.addEventListener('visibilitychange', saveWhenHidden);
         if (!window.YT || typeof window.YT.Player !== 'function') {
             if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
                 const api = document.createElement('script');
@@ -2506,7 +2613,8 @@
         const space = getViewedSpace();
         const music = normalizeMusic(config.music);
         const prefs = musicPreferences();
-        if (!isAppearancePage(space) || !config.enabled || !music || !prefs.enabled) {
+        // getViewedSpace reconnaît déjà les topics et les pages personnelles liées.
+        if (!space || !config.enabled || !music || !prefs.enabled) {
             removeMusic();
             return;
         }
@@ -2696,7 +2804,7 @@
         observer.observe(panel,{attributes:true,attributeFilter:['data-api-ready','data-player-status','data-actual-volume','data-playing']});
         musicRuntime = {signature,panel,dock,style,observer,roomObserver,layout};
         const bridge = document.createElement('script');
-        bridge.textContent = '(' + youtubePlayerBridge.toString() + ')(' + JSON.stringify(panel.id) + ',' + JSON.stringify(frame.id) + ');';
+        bridge.textContent = '(' + youtubePlayerBridge.toString() + ')(' + JSON.stringify(panel.id) + ',' + JSON.stringify(frame.id) + ',' + JSON.stringify(signature) + ',' + JSON.stringify(music) + ');';
         (document.head || document.documentElement).appendChild(bridge);
         bridge.remove();
     }
@@ -3818,7 +3926,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.20
+                SF+ Communautaire — V.0.5.22
             </div>
 
         </section>
