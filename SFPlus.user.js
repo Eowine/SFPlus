@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.22
+// @version      0.5.23
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -2039,6 +2039,48 @@
                 border-color:#777777!important;
             }
 
+            /* Formulaire natif de publication sur le mur du club. */
+            html:root body form.club-say.js-club-say {
+                background:#0b0b0b!important;
+                color:#999999!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            html:root body form.club-say.js-club-say > input.club-field[type="text"] {
+                background:#080808!important;
+                color:#b0b0b0!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            html:root body form.club-say.js-club-say > input.club-field::placeholder {
+                color:#777777!important;
+            }
+
+            html:root body form.club-say.js-club-say > input.club-field:focus {
+                border-color:#777777!important;
+            }
+
+            html:root body form.club-say.js-club-say > input.button[type="submit"] {
+                background:#080808!important;
+                color:#999999!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            html:root body form.club-say.js-club-say > input.button[type="submit"]:hover:not(:disabled) {
+                background:#1b1b1b!important;
+                color:#cccccc!important;
+                border-color:#505050!important;
+            }
+
+            html:root body form.club-say.js-club-say > .club-say-error {
+                background:transparent!important;
+                color:#d69a9a!important;
+            }
+
             input[type="checkbox"],input[type="radio"] {
                 accent-color:#707070!important;
             }
@@ -3926,7 +3968,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.22
+                SF+ Communautaire — V.0.5.23
             </div>
 
         </section>
