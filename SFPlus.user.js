@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.26
+// @version      0.5.27
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -2081,6 +2081,105 @@
                 color:#d69a9a!important;
             }
 
+            /* Topics et réponses natifs des clubs — mode sombre. */
+            html:root body #content article.club-topic-head,
+            html:root body #content .club-msg-bubble {
+                background-color:#0b0b0b!important;
+                background-image:none!important;
+                color:#aaaaaa!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head > .club-topic-text,
+            html:root body #content article.club-topic-head .club-body,
+            html:root body #content .club-msg-bubble .club-reply-foot {
+                background:transparent!important;
+                color:#aaaaaa!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head .club-topic-text > h1 {
+                background-color:#101010!important;
+                background-image:none!important;
+                color:#b5b5b5!important;
+                border-color:#383838!important;
+                text-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head .club-meta,
+            html:root body #content article.club-topic-head .club-own {
+                background:transparent!important;
+                color:#909090!important;
+                text-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head .club-meta a,
+            html:root body #content article.club-topic-head .club-own a,
+            html:root body #content article.club-topic-head .club-body a {
+                color:#b0b0b0!important;
+                text-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head .club-meta a:hover,
+            html:root body #content article.club-topic-head .club-own a:hover,
+            html:root body #content article.club-topic-head .club-body a:hover {
+                color:#dedede!important;
+            }
+
+            html:root body #content article.club-topic-head .club-tag {
+                background-color:#181818!important;
+                background-image:none!important;
+                color:#b5b5b5!important;
+                border-color:#444444!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head .club-like-form {
+                background:transparent!important;
+                box-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head button.club-like,
+            html:root body #content .club-msg-bubble .club-reply-foot > input.button[type="submit"] {
+                background:#080808!important;
+                color:#aaaaaa!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            html:root body #content article.club-topic-head button.club-like.is-liked {
+                color:#d69a9a!important;
+                border-color:#705454!important;
+            }
+
+            html:root body #content article.club-topic-head button.club-like:hover:not(:disabled),
+            html:root body #content .club-msg-bubble .club-reply-foot > input.button[type="submit"]:hover:not(:disabled) {
+                background:#1b1b1b!important;
+                color:#cccccc!important;
+                border-color:#505050!important;
+            }
+
+            html:root body #content .club-msg-bubble > textarea.club-field {
+                background:#080808!important;
+                color:#b0b0b0!important;
+                border-color:#383838!important;
+                box-shadow:none!important;
+                text-shadow:none!important;
+            }
+
+            html:root body #content .club-msg-bubble > textarea.club-field::placeholder {
+                color:#777777!important;
+            }
+
+            html:root body #content .club-msg-bubble > textarea.club-field:focus {
+                border-color:#777777!important;
+            }
+
             input[type="checkbox"],input[type="radio"] {
                 accent-color:#707070!important;
             }
@@ -4024,7 +4123,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.26
+                SF+ Communautaire — V.0.5.27
             </div>
 
         </section>
