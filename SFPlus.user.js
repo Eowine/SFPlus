@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.18
+// @version      0.5.19
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -72,8 +72,8 @@
         buttons: {label: 'Fond des boutons', fallback: '#e5e5e5'},
         buttonText: {label: 'Texte des boutons', fallback: '#333333'},
         mainPanel: {label: 'Fond du cadre central', fallback: '#f5f0e5'},
-        profileBlocks: {label: 'Fond des encadrés du profil', fallback: '#ffffff'},
-        profileHeadings: {label: 'Fond des titres du profil', fallback: '#e5e5e5'},
+        profileBlocks: {label: 'Fond des encadrés', fallback: '#ffffff'},
+        profileHeadings: {label: 'Fond des titres', fallback: '#e5e5e5'},
         profileText: {label: 'Texte des encadrés et titres', fallback: '#333333'},
         statusBubble: {label: 'Fond de la bulle de statut', fallback: '#ffffff'},
         statusBubbleText: {label: 'Texte de la bulle de statut', fallback: '#333333'},
@@ -565,13 +565,21 @@
     // CONFIGURATIONS LOCALES
     // =====================================================
 
-    // Les couleurs et la musique appartiennent au profil affiché, pas au navigateur entier.
+    // Les couleurs et la musique appartiennent à l'espace affiché, pas au navigateur entier.
     function isProfilePage(space = getViewedSpace()) {
         return !!space && space.type === 'sailor' && /^\/sailor-\d+(?:-[^/]+)?\/?$/i.test(location.pathname);
     }
 
+    function isClubPage(space = getViewedSpace()) {
+        return !!space && space.type === 'club' && /^\/club-\d+(?:-[^/]+)?\/?$/i.test(location.pathname);
+    }
+
+    function isAppearancePage(space = getViewedSpace()) {
+        return isProfilePage(space) || isClubPage(space);
+    }
+
     function canEditProfileSettings() {
-        return isProfilePage() && canCustomizeSpace();
+        return isAppearancePage() && canCustomizeSpace();
     }
 
     function getLocalInterfaceColors() {
@@ -2212,7 +2220,7 @@
         }
 
         const display = getDisplayConfiguration();
-        const colors = isProfilePage() && display.enabled ? normalizeInterfacePalette(display.interfaceColors) : {};
+        const colors = isAppearancePage() && display.enabled ? normalizeInterfacePalette(display.interfaceColors) : {};
         const {hub, hubText, sfplusBar, sfplusBarText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText, profileFriendNames, statusBubble, statusBubbleText} = colors;
 
         // Le bandeau SF+ appartient au Shadow DOM, pas au hub natif.
@@ -2227,8 +2235,8 @@
             if (value) host.style.setProperty(property, value);
             else host.style.removeProperty(property);
         });
-        // Sur un profil public, les couleurs sont celles de la Sailor visitée.
-        if (!isProfilePage() || !display.enabled || !Object.keys(colors).length) return;
+        // Sur un espace public, les couleurs sont celles de cet espace.
+        if (!isAppearancePage() || !display.enabled || !Object.keys(colors).length) return;
 
         const rules = [];
         const hubSurfaces = [
@@ -2336,6 +2344,26 @@
         // Ne pas confondre la bulle de statut et les commentaires.
         add(['.bubble_special:not(.presentation-content *, #presentation *, #commentaires *) > .bloc'], background(statusBubble));
         add(['.bubble_special:not(.presentation-content *, #presentation *, #commentaires *) > .texte'], foreground(statusBubbleText));
+        // Encadrés natifs du club, sans recolorer le contenu de la présentation.
+        if (isClubPage()) {
+            const club = '#content .club-page > .club-layout';
+            const surfaces = [club + ' > .club-side > .club-about',
+                club + ' > .club-side > .club-members',
+                club + ' > .club-main > .club-feed > li'];
+            const headings = [club + ' > .club-side > h2',
+                club + ' > .club-main > h2',
+                club + ' > .club-main > .club-presentation > h2'];
+            add(surfaces, background(profileBlocks));
+            add(headings, background(profileHeadings));
+            add([...surfaces, ...headings,
+                club + ' > .club-side .club-facts dt',
+                club + ' > .club-side .club-facts dd',
+                club + ' > .club-side .club-facts a',
+                club + ' > .club-main .club-feed-text',
+                club + ' > .club-main .club-feed-text > .club-topic-title',
+                club + ' > .club-main .club-feed-text > .club-meta',
+                club + ' > .club-main .club-feed-text > .club-last'], foreground(profileText));
+        }
         // Le réglage des boutons reste prioritaire sur les encadrés.
         add(nativeButtons, background(buttons) + foreground(buttonText));
         if (buttons) {
@@ -2468,7 +2496,7 @@
         const space = getViewedSpace();
         const music = normalizeMusic(config.music);
         const prefs = musicPreferences();
-        if (!isProfilePage(space) || !config.enabled || !music || !prefs.enabled) {
+        if (!isAppearancePage(space) || !config.enabled || !music || !prefs.enabled) {
             removeMusic();
             return;
         }
@@ -2484,7 +2512,7 @@
         const frame = document.createElement('iframe');
         frame.id = 'sfplus-music-youtube-player';
         frame.width = '240'; frame.height = '200';
-        frame.title = 'Lecteur YouTube du profil';
+        frame.title = 'Lecteur YouTube de cet espace';
         frame.allow = 'autoplay; encrypted-media; fullscreen';
         frame.allowFullscreen = true;
         frame.referrerPolicy = 'strict-origin-when-cross-origin';
@@ -2547,6 +2575,7 @@
         `);
         // Ancrage au cadre visible de la chambre, pas au décor qui défile à l'intérieur.
         function findRoom() {
+            if (isClubPage(space)) return document.querySelector('#content .club-page > .club-cover');
             return document.querySelector('#content > .blocAvatar.blocAvatarPaysage .large_room') ||
                 document.querySelector('#content > .blocAvatar.blocAvatarPaysage') ||
                 document.querySelector('#content > .blocAvatar');
@@ -3540,7 +3569,7 @@
             <div class="sfplus-editor" id="sfplus-editor-interface" hidden>
                 <strong>Couleurs de l'interface</strong>
                 <div class="sfplus-note">
-                    Réglages propres à ton profil, visibles par les visiteurs SF+ après publication. Les autres pages conservent leurs couleurs originales (hors Mode Sombre).
+                    Réglages propres à cet espace (profil ou club), visibles par les visiteurs SF+ après publication. Les autres pages conservent leurs couleurs originales (hors Mode Sombre).
                     Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
                     La pipette prélève une couleur. Sur Firefox : clic sur un fond uni, Maj + clic pour le texte ; tu peux aussi coller un code hexadécimal.
                 </div>
@@ -3577,14 +3606,14 @@
             </div>
 
             <div class="sfplus-editor" id="sfplus-editor-music" hidden>
-                <strong>Ambiance musicale du profil</strong>
+                <strong>Ambiance musicale de cet espace</strong>
                 <label for="sfplus-music-link">Vidéo ou playlist YouTube (une seule)</label>
                 <input type="url" id="sfplus-music-link" maxlength="500" placeholder="https://www.youtube.com/..." autocomplete="off">
                 <label><input type="checkbox" id="sfplus-music-autoplay"> Lecture automatique si autorisée</label>
                 <label><input type="checkbox" id="sfplus-music-loop" checked> Lecture en boucle</label>
                 <button type="button" class="sfplus-button" id="sfplus-music-save">Enregistrer la musique</button>
                 <button type="button" class="sfplus-button" id="sfplus-music-remove">Retirer la musique</button>
-                <div class="sfplus-note">Publie ensuite ton profil. Le lecteur YouTube reste visible et les visiteurs peuvent refuser la musique.</div>
+                <div class="sfplus-note">Publie ensuite cet espace. Le lecteur YouTube reste visible et les visiteurs peuvent refuser la musique.</div>
             </div>
             <label style="display:block;margin-top:8px"><input type="checkbox" id="sfplus-music-allow"> Autoriser les ambiances musicales YouTube (préférence locale)</label>
             <div class="sfplus-note">Le lecteur se connecte à YouTube si cette option est activée.</div>
@@ -3749,7 +3778,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.18
+                SF+ Communautaire — V.0.5.19
             </div>
 
         </section>
@@ -4432,7 +4461,7 @@
         if (!space || !canEditProfileSettings()) return;
         settings.backgrounds[space.key] = {...getSpaceBackground(space), music};
         if (!settings.targets.includes(space.key)) settings.targets.push(space.key);
-        finishLocalSave(music ? 'Musique enregistrée. Publie ton profil pour la partager.' : 'Musique retirée. Publie ton profil pour appliquer le retrait.');
+        finishLocalSave(music ? 'Musique enregistrée. Publie cet espace pour la partager.' : 'Musique retirée. Publie cet espace pour appliquer le retrait.');
     }
     get('sfplus-music-save').addEventListener('click', () => {
         const value = get('sfplus-music-link').value.trim();
