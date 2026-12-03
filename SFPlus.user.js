@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.17
+// @version      0.5.18
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -2531,8 +2531,8 @@
             #${MUSIC_DOCK_ID} { box-sizing:border-box!important;width:72px!important;height:72px!important;position:fixed;z-index:2147483646!important;overflow:visible!important;pointer-events:none!important;font:12px Arial,sans-serif!important;color:#333!important; }
             #${MUSIC_DOCK_ID}[hidden], #${MUSIC_DOCK_ID} .sfplus-music-controls[hidden] { display:none!important; }
             #${MUSIC_DOCK_ID}[data-fallback="1"] { position:relative!important;left:auto!important;top:auto!important;flex:0 0 72px!important; }
-            #${MUSIC_DOCK_ID} .sfplus-music-headset { box-sizing:border-box!important;position:relative!important;display:grid!important;place-items:center!important;width:72px!important;height:72px!important;min-width:72px!important;min-height:72px!important;max-width:none!important;max-height:none!important;margin:0!important;padding:7px!important;border:1px solid #fff9!important;border-radius:18px!important;background:rgba(255,255,255,.92)!important;color:#333!important;line-height:1!important;box-shadow:0 3px 12px #0004!important;cursor:pointer!important;pointer-events:auto!important;overflow:visible!important;appearance:none!important; }
-            #${MUSIC_DOCK_ID} .sfplus-music-headset:hover { background:#fff!important;box-shadow:0 3px 15px #0006!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-headset { box-sizing:border-box!important;position:relative!important;display:grid!important;place-items:center!important;width:72px!important;height:72px!important;min-width:72px!important;min-height:72px!important;max-width:none!important;max-height:none!important;margin:0!important;padding:7px!important;border:0!important;border-radius:0!important;background:transparent!important;color:#333!important;line-height:1!important;box-shadow:none!important;text-shadow:none!important;cursor:pointer!important;pointer-events:auto!important;overflow:visible!important;appearance:none!important; }
+            #${MUSIC_DOCK_ID} .sfplus-music-headset:hover { background:transparent!important;box-shadow:none!important;border:0!important; }
             #${MUSIC_DOCK_ID} .sfplus-music-headset:focus-visible { outline:2px solid #777!important;outline-offset:3px!important; }
             #${MUSIC_DOCK_ID} .sfplus-music-headset img { display:block!important;position:relative!important;width:56px!important;height:56px!important;max-width:none!important;max-height:none!important;object-fit:contain!important;object-position:center!important;margin:0!important;padding:0!important;border:0!important; }
             #${MUSIC_DOCK_ID}[data-playing="1"] .sfplus-music-headset::before, #${MUSIC_DOCK_ID}[data-playing="1"] .sfplus-music-headset::after { content:'';position:absolute;inset:5px;border:2px solid transparent;border-left-color:#fff;border-right-color:#fff;border-radius:50%;pointer-events:none;filter:drop-shadow(0 0 1px #333);animation:sfplus-music-wave 1.8s ease-out infinite; }
@@ -3749,7 +3749,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.17
+                SF+ Communautaire — V.0.5.18
             </div>
 
         </section>
