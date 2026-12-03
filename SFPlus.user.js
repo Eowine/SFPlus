@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.24
+// @version      0.5.26
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -2410,7 +2410,7 @@
         // Seuls les pseudos sous les avatars des amies sont concernés.
         add([profileFriends + ' .amie > a.infos > .nom'], foreground(profileFriendNames));
         // Ne pas confondre la bulle de statut et les commentaires.
-        add(['.bubble_special:not(.presentation-content *, #presentation *, #commentaires *) > .bloc'], background(statusBubble));
+        add(['.bubble_special:not(.presentation-content *, #presentation *, #commentaires *) > .texte'], background(statusBubble));
         add(['.bubble_special:not(.presentation-content *, #presentation *, #commentaires *) > .texte'], foreground(statusBubbleText));
         // Encadrés natifs du club, sans recolorer le contenu de la présentation.
         if (isClubPage()) {
@@ -2481,7 +2481,8 @@
     function youtubePlayerBridge(panelId, frameId, signature, music) {
         const panel = document.getElementById(panelId);
         const frame = document.getElementById(frameId);
-        if (!panel || !frame) return;
+        const headset = document.querySelector('#sfplus-music-dock .sfplus-music-headset');
+        if (!panel || !frame || !headset) return;
         let player = null, disposed = false, timer = null, attempts = 0, ready = false;
         const status = text => { if (!disposed) panel.dataset.playerStatus = text; };
         // Un seul point de reprise par onglet, jamais transmis au serveur.
@@ -2558,7 +2559,7 @@
             document.removeEventListener('visibilitychange', saveWhenHidden);
             clearInterval(timer);
             panel.removeEventListener('sfplus-music-volume', changeVolume);
-            panel.removeEventListener('sfplus-music-play', playFromHeadset);
+            headset.removeEventListener('click', toggleFromHeadset);
             panel.removeEventListener('sfplus-music-dispose', dispose);
             if (player && typeof player.destroy === 'function') {
                 try { player.destroy(); } catch {}
@@ -2573,15 +2574,23 @@
                 panel.dataset.actualVolume = String(volume);
             }
         }
-        function playFromHeadset() {
-            if (!ready || disposed || panel.dataset.needsStart !== '1') return;
+        function toggleFromHeadset() {
+            if (!ready || disposed) return;
             try {
-                // Appel direct depuis le clic : ne pas différer la commande.
-                manualStart = true;
-                status('Démarrage de la musique…');
-                player.playVideo();
+                // Le clic natif est écouté dans le contexte de la page,
+                // sans événement synthétique ni commande différée.
+                const state = player.getPlayerState();
+                if (state === 1 || state === 3) {
+                    manualStart = false;
+                    status('Mise en pause…');
+                    player.pauseVideo();
+                } else {
+                    manualStart = true;
+                    status('Démarrage de la musique…');
+                    player.playVideo();
+                }
             } catch {
-                status('Utilise le bouton Lecture du lecteur YouTube.');
+                status('Utilise les commandes du lecteur YouTube.');
             }
         }
         function start() {
@@ -2602,6 +2611,7 @@
                             player = event.target;
                             ready = true;
                             panel.dataset.apiReady = '1';
+                            panel.dataset.playerState = String(player.getPlayerState());
                             changeVolume();
                             status('Clique sur le casque pour écouter.');
                             const rect = frame.getBoundingClientRect();
@@ -2619,11 +2629,11 @@
                         },
                         onStateChange(event) {
                             if (disposed) return;
+                            panel.dataset.playerState = String(event.data);
                             panel.dataset.playing = event.data === 1 ? '1' : '0';
                             if (event.data === 1) {
                                 hasPlayed = true;
                                 ended = false;
-                                panel.dataset.needsStart = '0';
                                 manualStart = false;
                                 status('Lecture en cours.');
                                 saveResume();
@@ -2648,7 +2658,6 @@
                         },
                         onAutoplayBlocked() {
                             if (disposed) return;
-                            panel.dataset.needsStart = '1';
                             status(manualStart
                                 ? 'Lecture bloquée : utilise le bouton Lecture de YouTube.'
                                 : 'Lecture automatique bloquée : clique sur le casque.');
@@ -2659,7 +2668,7 @@
             } catch { status('Commandes YouTube natives disponibles.'); }
         }
         panel.addEventListener('sfplus-music-volume', changeVolume);
-        panel.addEventListener('sfplus-music-play', playFromHeadset);
+        headset.addEventListener('click', toggleFromHeadset);
         panel.addEventListener('sfplus-music-dispose', dispose);
         window.addEventListener('pagehide', saveResume);
         document.addEventListener('visibilitychange', saveWhenHidden);
@@ -2690,7 +2699,7 @@
         panel.id = MUSIC_PANEL_ID;
         panel.setAttribute('aria-label', 'Ambiance musicale YouTube');
         panel.dataset.autoplay = music.autoplay ? '1' : '0';
-        panel.dataset.needsStart = '1';
+        panel.dataset.playerState = '-1';
         panel.dataset.requestVolume = String(prefs.volume);
         const frame = document.createElement('iframe');
         frame.id = 'sfplus-music-youtube-player';
@@ -2718,7 +2727,12 @@
         disable.className = 'sfplus-music-disable'; disable.textContent = '×';
         disable.title = 'Désactiver les musiques SF+ sur ce navigateur';
         disable.setAttribute('aria-label', disable.title);
-        header.append(label, disable);
+        const volumeButton = document.createElement('button'); volumeButton.type = 'button';
+        volumeButton.className = 'sfplus-music-volume-button'; volumeButton.textContent = 'Volume';
+        volumeButton.title = 'Régler le volume sans interrompre la musique';
+        volumeButton.setAttribute('aria-controls', 'sfplus-music-volume-controls');
+        volumeButton.setAttribute('aria-expanded', 'false');
+        header.append(label, volumeButton, disable);
         const dock = document.createElement('div'); dock.id = MUSIC_DOCK_ID;
         const controls = document.createElement('div'); controls.className = 'sfplus-music-controls'; controls.hidden = true;
         controls.id = 'sfplus-music-volume-controls';
@@ -2739,7 +2753,8 @@
             #${MUSIC_PANEL_ID} .sfplus-music-header > span { flex:1!important;font-weight:bold!important; }
             #${MUSIC_PANEL_ID} button { background:transparent!important;color:#333!important;border:0!important;cursor:pointer!important;padding:0!important;box-shadow:none!important; }
             #${MUSIC_PANEL_ID} .sfplus-music-disable { font-size:22px!important; }
-            #${MUSIC_DOCK_ID} { box-sizing:border-box!important;width:72px!important;height:72px!important;position:fixed;z-index:2147483646!important;overflow:visible!important;pointer-events:none!important;font:12px Arial,sans-serif!important;color:#333!important; }
+            #${MUSIC_PANEL_ID} .sfplus-music-volume-button { font:11px Arial,sans-serif!important;text-decoration:underline!important; }
+            #${MUSIC_DOCK_ID} { box-sizing:border-box!important;width:72px!important;height:72px!important;position:fixed;z-index:2147483647!important;overflow:visible!important;pointer-events:none!important;font:12px Arial,sans-serif!important;color:#333!important; }
             #${MUSIC_DOCK_ID}[hidden], #${MUSIC_DOCK_ID} .sfplus-music-controls[hidden] { display:none!important; }
             #${MUSIC_DOCK_ID}[data-fallback="1"] { position:relative!important;left:auto!important;top:auto!important;flex:0 0 72px!important; }
             #${MUSIC_DOCK_ID} .sfplus-music-headset { box-sizing:border-box!important;position:relative!important;display:grid!important;place-items:center!important;width:72px!important;height:72px!important;min-width:72px!important;min-height:72px!important;max-width:none!important;max-height:none!important;margin:0!important;padding:7px!important;border:0!important;border-radius:0!important;background:transparent!important;color:#333!important;line-height:1!important;box-shadow:none!important;text-shadow:none!important;cursor:pointer!important;pointer-events:auto!important;overflow:visible!important;appearance:none!important; }
@@ -2796,6 +2811,7 @@
                 } else {
                     controls.hidden = true;
                     headset.setAttribute('aria-expanded', 'false');
+                    volumeButton.setAttribute('aria-expanded', 'false');
                 }
                 return;
             }
@@ -2816,6 +2832,7 @@
                 } else {
                     controls.hidden = true;
                     headset.setAttribute('aria-expanded', 'false');
+                    volumeButton.setAttribute('aria-expanded', 'false');
                 }
             } else {
                 // Repli si une variante du profil n'affiche pas de chambre mesurable.
@@ -2837,21 +2854,22 @@
         if (initialMenu) roomObserver?.observe(initialMenu);
         const initialCentral = document.querySelector('#contentContainer') || document.querySelector('#content');
         if (initialCentral && initialCentral !== initialRoom) roomObserver?.observe(initialCentral);
+        function showVolume(open) {
+            controls.hidden = !open;
+            headset.setAttribute('aria-expanded', String(open));
+            volumeButton.setAttribute('aria-expanded', String(open));
+        }
         headset.addEventListener('click', () => {
-            if (panel.dataset.needsStart === '1' && panel.dataset.playing !== '1') {
-                if (panel.dataset.apiReady === '1') {
-                    panel.dispatchEvent(new Event('sfplus-music-play'));
-                } else {
-                    // L'API peut être encore indisponible : les commandes natives restent accessibles.
-                    frame.scrollIntoView({block:'nearest', inline:'nearest'});
-                    frame.focus();
-                    status.textContent = 'Utilise le bouton Lecture du lecteur YouTube, ou réessaie le casque.';
-                }
+            // La lecture/pause est pilotée par le même clic natif dans youtubePlayerBridge.
+            if (panel.dataset.apiReady !== '1') {
+                frame.scrollIntoView({block:'nearest', inline:'nearest'});
+                frame.focus();
+                status.textContent = 'Lecteur en cours de chargement : réessaie le casque ou utilise les commandes YouTube.';
                 return;
             }
-            controls.hidden = !controls.hidden;
-            headset.setAttribute('aria-expanded', String(!controls.hidden));
+            showVolume(true);
         });
+        volumeButton.addEventListener('click', () => showVolume(controls.hidden));
         disable.addEventListener('click', () => {
             saveMusicPreferences({enabled:false});
             get('sfplus-music-allow').checked = false;
@@ -2867,9 +2885,9 @@
         const observer = new MutationObserver(() => {
             dock.dataset.playing = panel.dataset.playing === '1' ? '1' : '0';
             volume.disabled = panel.dataset.apiReady !== '1';
-            headset.title = panel.dataset.needsStart === '1' && panel.dataset.playing !== '1'
-                ? 'Ambiance musicale — cliquer pour écouter'
-                : 'Ambiance musicale — réglages du volume';
+            headset.title = panel.dataset.playerState === '1' || panel.dataset.playerState === '3'
+                ? 'Ambiance musicale — cliquer pour mettre en pause'
+                : 'Ambiance musicale — cliquer pour écouter';
             headset.setAttribute('aria-label', headset.title);
             if (panel.dataset.playerStatus) status.textContent = panel.dataset.playerStatus;
             if (panel.dataset.actualVolume !== undefined) {
@@ -2881,7 +2899,7 @@
                 }
             }
         });
-        observer.observe(panel,{attributes:true,attributeFilter:['data-api-ready','data-player-status','data-actual-volume','data-playing','data-needs-start']});
+        observer.observe(panel,{attributes:true,attributeFilter:['data-api-ready','data-player-status','data-actual-volume','data-playing','data-player-state']});
         musicRuntime = {signature,panel,dock,style,observer,roomObserver,layout};
         const bridge = document.createElement('script');
         bridge.textContent = '(' + youtubePlayerBridge.toString() + ')(' + JSON.stringify(panel.id) + ',' + JSON.stringify(frame.id) + ',' + JSON.stringify(signature) + ',' + JSON.stringify(music) + ');';
@@ -4006,7 +4024,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.24
+                SF+ Communautaire — V.0.5.26
             </div>
 
         </section>
