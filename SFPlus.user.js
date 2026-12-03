@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.28
+// @version      0.5.29
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -1351,14 +1351,26 @@
         return template.innerHTML;
     }
 
-    // Le document créatif reste isolé. Il transmet uniquement les zones des
-    // liens HTTPS visibles ; des liens natifs transparents reçoivent les clics.
+    // Le document créatif reste isolé. Seuls les liens HTTPS visibles et les
+    // résumés des volets details[data-sfplus-toggle] reçoivent des clics relayés.
     function reportOverlayLinks() {
         const type = 'sfplus:overlay-links:v1';
         let previous = '';
+        const toggleIds = new WeakMap();
+        let visibleToggles = new Map();
+        let nextToggleId = 0;
         // Seule la géométrie disponible est communiquée au document isolé.
         addEventListener('message', event => {
-            if (event.source !== parent || !event.data || event.data.type !== 'sfplus:layout:v1') return;
+            if (event.source !== parent || !event.data) return;
+            if (event.data.type === 'sfplus:toggle-details:v1') {
+                const details = visibleToggles.get(event.data.id);
+                if (details?.isConnected && details.matches('details[data-sfplus-toggle]')) {
+                    details.open = !details.open;
+                    report();
+                }
+                return;
+            }
+            if (event.data.type !== 'sfplus:layout:v1') return;
             const left = event.data.left;
             if (!Number.isFinite(left) || left < 0 || left > innerWidth) return;
             document.documentElement.style.setProperty('--sfplus-left-space', left + 'px');
@@ -1367,12 +1379,17 @@
         });
         function report() {
             const links = [];
-            for (const link of document.querySelectorAll('a[href]')) {
+            visibleToggles = new Map();
+            for (const link of document.querySelectorAll('a[href], details[data-sfplus-toggle] > summary:first-of-type')) {
                 if (links.length >= 300) break;
+                const isToggle = link.tagName === 'SUMMARY';
+                const details = isToggle ? link.parentElement : null;
                 let url;
-                try { url = new URL(link.getAttribute('href'), document.baseURI); }
-                catch (_) { continue; }
-                if (url.protocol !== 'https:' || url.username || url.password) continue;
+                if (!isToggle) {
+                    try { url = new URL(link.getAttribute('href'), document.baseURI); }
+                    catch (_) { continue; }
+                    if (url.protocol !== 'https:' || url.username || url.password) continue;
+                }
                 const style = getComputedStyle(link);
                 if (style.visibility !== 'visible' || style.pointerEvents === 'none') continue;
                 let left = 0, top = 0, right = innerWidth, bottom = innerHeight;
@@ -1397,7 +1414,15 @@
                     if (w < 1 || h < 1) continue;
                     const hit = document.elementFromPoint(x + w / 2, y + h / 2);
                     if (!hit || !link.contains(hit)) continue;
-                    links.push({href: url.href, label: (link.getAttribute('aria-label') || link.textContent.trim() || link.title || url.hostname).slice(0, 180), x, y, w, h});
+                    const label = (link.getAttribute('aria-label') || link.textContent.trim() || link.title || (isToggle ? 'Ouvrir ou fermer' : url.hostname)).slice(0, 180);
+                    if (isToggle) {
+                        if (!toggleIds.has(details)) toggleIds.set(details, String(++nextToggleId));
+                        const id = toggleIds.get(details);
+                        visibleToggles.set(id, details);
+                        links.push({kind:'details', id, open:details.open, label, x, y, w, h});
+                    } else {
+                        links.push({href:url.href, label, x, y, w, h});
+                    }
                 }
             }
             const signature = JSON.stringify(links);
@@ -1409,6 +1434,7 @@
         report();
         addEventListener('resize', report);
         addEventListener('scroll', report, true);
+        addEventListener('toggle', report, true);
         setInterval(report, 100);
     }
 
@@ -1421,16 +1447,23 @@
         if (!data || data.type !== 'sfplus:overlay-links:v1' || !Array.isArray(data.links)) return;
         const valid = [];
         for (const item of data.links.slice(0, 300)) {
-            if (!item || typeof item.href !== 'string' || item.href.length > 8192) continue;
+            if (!item || typeof item !== 'object') continue;
+            const isToggle = item.kind === 'details';
             let url;
-            try { url = new URL(item.href); } catch (_) { continue; }
-            if (url.protocol !== 'https:' || url.username || url.password) continue;
+            if (isToggle) {
+                if (typeof item.id !== 'string' || !/^\d{1,12}$/.test(item.id) || typeof item.open !== 'boolean') continue;
+            } else {
+                if (typeof item.href !== 'string' || item.href.length > 8192) continue;
+                try { url = new URL(item.href); } catch (_) { continue; }
+                if (url.protocol !== 'https:' || url.username || url.password) continue;
+            }
             if (![item.x, item.y, item.w, item.h].every(Number.isFinite) || item.w <= 0 || item.h <= 0) continue;
             const x = Math.max(0, item.x), y = Math.max(0, item.y);
             const w = Math.min(window.innerWidth, item.x + item.w) - x;
             const h = Math.min(window.innerHeight, item.y + item.h) - y;
             if (w < 1 || h < 1) continue;
-            valid.push({href: url.href, label: typeof item.label === 'string' ? item.label.slice(0,180) : url.hostname, x, y, w, h});
+            const label = typeof item.label === 'string' ? item.label.slice(0,180) : (isToggle ? 'Ouvrir ou fermer' : url.hostname);
+            valid.push(isToggle ? {kind:'details', id:item.id, open:item.open, label, x, y, w, h} : {href:url.href, label, x, y, w, h});
         }
         if (foreground) {
             renderCreativeLinks(overlayLinks, valid);
@@ -1498,22 +1531,44 @@
     }
 
     function renderCreativeLinks(layer, valid) {
-        // Réutiliser les liens : ne pas perdre le focus clavier lors d'une animation.
+        // Réutiliser les zones : ne pas perdre le focus clavier lors d'une animation.
         valid.forEach((item, index) => {
+            const isToggle = item.kind === 'details';
+            const tag = isToggle ? 'BUTTON' : 'A';
             let link = layer.children[index];
-            if (!link) {
-                link = document.createElement('a');
-                link.target = '_blank';
-                link.rel = 'noopener noreferrer';
-                link.referrerPolicy = 'no-referrer';
+            if (!link || link.tagName !== tag) {
+                const old = link;
+                link = document.createElement(tag.toLowerCase());
+                if (isToggle) {
+                    link.type = 'button';
+                    link.addEventListener('click', () => {
+                        const frame = layer === overlayLinks ? overlayFrame : layer === backgroundLinks ? htmlFrame : null;
+                        const id = link.dataset.sfplusToggleId;
+                        if (frame?.contentWindow && id && /^\d{1,12}$/.test(id)) {
+                            frame.contentWindow.postMessage({type:'sfplus:toggle-details:v1', id}, '*');
+                        }
+                    });
+                } else {
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.referrerPolicy = 'no-referrer';
+                }
                 link.style.cssText = 'all:initial!important;position:absolute!important;display:block!important;box-sizing:border-box!important;pointer-events:auto!important;cursor:pointer!important;background:transparent!important;outline-offset:2px!important;';
                 link.addEventListener('focus', () => link.style.setProperty('outline', '2px solid #b69b79', 'important'));
                 link.addEventListener('blur', () => link.style.removeProperty('outline'));
-                layer.appendChild(link);
+                if (old) old.replaceWith(link);
+                else layer.appendChild(link);
             }
-            link.href = item.href;
-            link.title = item.href;
-            link.setAttribute('aria-label', item.label + ' — ' + item.href);
+            if (isToggle) {
+                link.dataset.sfplusToggleId = item.id;
+                link.title = item.label;
+                link.setAttribute('aria-label', item.label);
+                link.setAttribute('aria-expanded', String(item.open));
+            } else {
+                link.href = item.href;
+                link.title = item.href;
+                link.setAttribute('aria-label', item.label + ' — ' + item.href);
+            }
             for (const [key, val] of [['left',item.x],['top',item.y],['width',item.w],['height',item.h]]) {
                 link.style.setProperty(key, val + 'px', 'important');
             }
@@ -4135,7 +4190,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.28
+                SF+ Communautaire — V.0.5.29
             </div>
 
         </section>
