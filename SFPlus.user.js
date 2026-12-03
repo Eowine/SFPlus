@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.23
+// @version      0.5.24
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -2489,6 +2489,7 @@
         const resumeMaxAge = 2 * 60 * 60 * 1000;
         let hasPlayed = false;
         let ended = false;
+        let manualStart = false;
         function readResume() {
             try {
                 const record = JSON.parse(sessionStorage.getItem(resumeKey) || 'null');
@@ -2557,6 +2558,7 @@
             document.removeEventListener('visibilitychange', saveWhenHidden);
             clearInterval(timer);
             panel.removeEventListener('sfplus-music-volume', changeVolume);
+            panel.removeEventListener('sfplus-music-play', playFromHeadset);
             panel.removeEventListener('sfplus-music-dispose', dispose);
             if (player && typeof player.destroy === 'function') {
                 try { player.destroy(); } catch {}
@@ -2569,6 +2571,17 @@
                 player.setVolume(Math.max(0, Math.min(100, Math.round(volume))));
                 if (volume > 0) player.unMute();
                 panel.dataset.actualVolume = String(volume);
+            }
+        }
+        function playFromHeadset() {
+            if (!ready || disposed || panel.dataset.needsStart !== '1') return;
+            try {
+                // Appel direct depuis le clic : ne pas différer la commande.
+                manualStart = true;
+                status('Démarrage de la musique…');
+                player.playVideo();
+            } catch {
+                status('Utilise le bouton Lecture du lecteur YouTube.');
             }
         }
         function start() {
@@ -2590,7 +2603,7 @@
                             ready = true;
                             panel.dataset.apiReady = '1';
                             changeVolume();
-                            status('Lecteur prêt.');
+                            status('Clique sur le casque pour écouter.');
                             const rect = frame.getBoundingClientRect();
                             const canAutoplay = document.visibilityState === 'visible' &&
                                 rect.top >= 0 && rect.left >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth;
@@ -2610,6 +2623,8 @@
                             if (event.data === 1) {
                                 hasPlayed = true;
                                 ended = false;
+                                panel.dataset.needsStart = '0';
+                                manualStart = false;
                                 status('Lecture en cours.');
                                 saveResume();
                             } else if (event.data === 2) {
@@ -2631,13 +2646,20 @@
                                 }
                             }
                         },
-                        onAutoplayBlocked() { status('Clique sur Lecture dans YouTube pour démarrer.'); },
+                        onAutoplayBlocked() {
+                            if (disposed) return;
+                            panel.dataset.needsStart = '1';
+                            status(manualStart
+                                ? 'Lecture bloquée : utilise le bouton Lecture de YouTube.'
+                                : 'Lecture automatique bloquée : clique sur le casque.');
+                        },
                         onError() { panel.dataset.playing = '0'; status('Vidéo indisponible ou intégration refusée par YouTube.'); }
                     }
                 });
             } catch { status('Commandes YouTube natives disponibles.'); }
         }
         panel.addEventListener('sfplus-music-volume', changeVolume);
+        panel.addEventListener('sfplus-music-play', playFromHeadset);
         panel.addEventListener('sfplus-music-dispose', dispose);
         window.addEventListener('pagehide', saveResume);
         document.addEventListener('visibilitychange', saveWhenHidden);
@@ -2668,6 +2690,7 @@
         panel.id = MUSIC_PANEL_ID;
         panel.setAttribute('aria-label', 'Ambiance musicale YouTube');
         panel.dataset.autoplay = music.autoplay ? '1' : '0';
+        panel.dataset.needsStart = '1';
         panel.dataset.requestVolume = String(prefs.volume);
         const frame = document.createElement('iframe');
         frame.id = 'sfplus-music-youtube-player';
@@ -2684,7 +2707,7 @@
 
         const header = document.createElement('div'); header.className = 'sfplus-music-header';
         const headset = document.createElement('button'); headset.type = 'button';
-        headset.className = 'sfplus-music-headset'; headset.title = 'Ambiance musicale — réglages du volume';
+        headset.className = 'sfplus-music-headset'; headset.title = 'Ambiance musicale — cliquer pour écouter';
         headset.setAttribute('aria-label', headset.title); headset.setAttribute('aria-expanded', 'false');
         const icon = document.createElement('img');
         icon.src = 'https://ik.imagekit.io/eowinesf/K.Icone%20casque.png?updatedAt=1795424659652';
@@ -2815,6 +2838,17 @@
         const initialCentral = document.querySelector('#contentContainer') || document.querySelector('#content');
         if (initialCentral && initialCentral !== initialRoom) roomObserver?.observe(initialCentral);
         headset.addEventListener('click', () => {
+            if (panel.dataset.needsStart === '1' && panel.dataset.playing !== '1') {
+                if (panel.dataset.apiReady === '1') {
+                    panel.dispatchEvent(new Event('sfplus-music-play'));
+                } else {
+                    // L'API peut être encore indisponible : les commandes natives restent accessibles.
+                    frame.scrollIntoView({block:'nearest', inline:'nearest'});
+                    frame.focus();
+                    status.textContent = 'Utilise le bouton Lecture du lecteur YouTube, ou réessaie le casque.';
+                }
+                return;
+            }
             controls.hidden = !controls.hidden;
             headset.setAttribute('aria-expanded', String(!controls.hidden));
         });
@@ -2833,6 +2867,10 @@
         const observer = new MutationObserver(() => {
             dock.dataset.playing = panel.dataset.playing === '1' ? '1' : '0';
             volume.disabled = panel.dataset.apiReady !== '1';
+            headset.title = panel.dataset.needsStart === '1' && panel.dataset.playing !== '1'
+                ? 'Ambiance musicale — cliquer pour écouter'
+                : 'Ambiance musicale — réglages du volume';
+            headset.setAttribute('aria-label', headset.title);
             if (panel.dataset.playerStatus) status.textContent = panel.dataset.playerStatus;
             if (panel.dataset.actualVolume !== undefined) {
                 const value = Number(panel.dataset.actualVolume);
@@ -2843,7 +2881,7 @@
                 }
             }
         });
-        observer.observe(panel,{attributes:true,attributeFilter:['data-api-ready','data-player-status','data-actual-volume','data-playing']});
+        observer.observe(panel,{attributes:true,attributeFilter:['data-api-ready','data-player-status','data-actual-volume','data-playing','data-needs-start']});
         musicRuntime = {signature,panel,dock,style,observer,roomObserver,layout};
         const bridge = document.createElement('script');
         bridge.textContent = '(' + youtubePlayerBridge.toString() + ')(' + JSON.stringify(panel.id) + ',' + JSON.stringify(frame.id) + ',' + JSON.stringify(signature) + ',' + JSON.stringify(music) + ');';
@@ -3968,7 +4006,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.23
+                SF+ Communautaire — V.0.5.24
             </div>
 
         </section>
