@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.29
+// @version      0.5.30
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -1375,6 +1375,16 @@
             if (!Number.isFinite(left) || left < 0 || left > innerWidth) return;
             document.documentElement.style.setProperty('--sfplus-left-space', left + 'px');
             document.documentElement.style.setProperty('--sfplus-left-panel-display', left >= 230 ? 'block' : 'none');
+            // Position du casque, sans accès au DOM natif ni aux données du lecteur.
+            const anchor = event.data.musicAnchor;
+            const visible = anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.bottom) &&
+                anchor.x >= 0 && anchor.x <= innerWidth && anchor.bottom > 0 && anchor.bottom < innerHeight;
+            const root = document.documentElement.style;
+            root.setProperty('--sfplus-music-anchor-display', visible ? 'block' : 'none');
+            if (visible) {
+                root.setProperty('--sfplus-music-anchor-x', anchor.x + 'px');
+                root.setProperty('--sfplus-music-anchor-bottom', anchor.bottom + 'px');
+            }
             report();
         });
         function report() {
@@ -1590,11 +1600,27 @@
         return Math.max(0, Math.floor(Math.min(window.innerWidth, ...rects.map(rect => rect.left))));
     }
 
+    function measureCreativeMusicAnchor() {
+        const dock = document.getElementById('sfplus-music-dock');
+        if (!dock || dock.hidden) return null;
+        const button = dock.querySelector('.sfplus-music-headset');
+        if (!button) return null;
+        const rect = button.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 ||
+            rect.left >= window.innerWidth || rect.top < 0 || rect.bottom >= window.innerHeight) return null;
+        return {
+            x: Math.round(rect.left + rect.width / 2),
+            bottom: Math.round(rect.bottom)
+        };
+    }
+
     function sendCreativeLayout(frame, left, force = false) {
         if (!frame || !frame.contentWindow) return;
-        if (!force && creativeLayoutSent.get(frame) === left) return;
-        frame.contentWindow.postMessage({type: 'sfplus:layout:v1', left}, '*');
-        creativeLayoutSent.set(frame, left);
+        const musicAnchor = measureCreativeMusicAnchor();
+        const signature = JSON.stringify([left, musicAnchor]);
+        if (!force && creativeLayoutSent.get(frame) === signature) return;
+        frame.contentWindow.postMessage({type: 'sfplus:layout:v1', left, musicAnchor}, '*');
+        creativeLayoutSent.set(frame, signature);
     }
 
     function refreshCreativeLayout() {
@@ -1650,6 +1676,9 @@
                         color-scheme:light!important;
                         --sfplus-left-space:0px;
                         --sfplus-left-panel-display:none;
+                        --sfplus-music-anchor-display:none;
+                        --sfplus-music-anchor-x:0px;
+                        --sfplus-music-anchor-bottom:0px;
                     }
 
                     html,body {
@@ -4190,7 +4219,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.29
+                SF+ Communautaire — V.0.5.30
             </div>
 
         </section>
