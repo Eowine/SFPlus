@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.19
+// @version      0.5.20
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -582,13 +582,23 @@
         return isAppearancePage() && canCustomizeSpace();
     }
 
+    // Les couleurs du hub suivent le club aussi dans ses topics.
+    // La musique reste réservée aux pages d'accueil et de profil.
+    function isInterfacePage(space = getViewedSpace()) {
+        return isProfilePage(space) || space?.type === 'club';
+    }
+
+    function canEditInterfaceSettings() {
+        return isInterfacePage() && canCustomizeSpace();
+    }
+
     function getLocalInterfaceColors() {
         return normalizeInterfacePalette(getSpaceBackground().interfaceColors);
     }
 
     function setLocalInterfaceColors(colors) {
         const space = getCurrentSpace();
-        if (!canEditProfileSettings() || !space) return false;
+        if (!canEditInterfaceSettings() || !space) return false;
         settings.backgrounds[space.key] = {
             ...getSpaceBackground(space), interfaceColors: normalizeInterfacePalette(colors)
         };
@@ -2220,7 +2230,7 @@
         }
 
         const display = getDisplayConfiguration();
-        const colors = isAppearancePage() && display.enabled ? normalizeInterfacePalette(display.interfaceColors) : {};
+        const colors = isInterfacePage() && display.enabled ? normalizeInterfacePalette(display.interfaceColors) : {};
         const {hub, hubText, sfplusBar, sfplusBarText, buttons, buttonText, mainPanel, profileBlocks, profileHeadings, profileText, profileFriendNames, statusBubble, statusBubbleText} = colors;
 
         // Le bandeau SF+ appartient au Shadow DOM, pas au hub natif.
@@ -2236,7 +2246,7 @@
             else host.style.removeProperty(property);
         });
         // Sur un espace public, les couleurs sont celles de cet espace.
-        if (!isAppearancePage() || !display.enabled || !Object.keys(colors).length) return;
+        if (!isInterfacePage() || !display.enabled || !Object.keys(colors).length) return;
 
         const rules = [];
         const hubSurfaces = [
@@ -2573,7 +2583,12 @@
             #${MUSIC_DOCK_ID} .sfplus-music-controls span { color:#333!important; }
             #${MUSIC_PANEL_ID} .sfplus-music-status { margin-top:5px!important;font-size:10px!important;overflow-wrap:anywhere!important; }
         `);
-        // Ancrage au cadre visible de la chambre, pas au décor qui défile à l'intérieur.
+        // Ancrage au bouton Quêtes du hub natif. La chambre reste un repli
+        // pour les variantes de page ne présentant pas ce bouton.
+        function findQuests() {
+            return document.querySelector('#player_menu #quests-tab') ||
+                document.querySelector('#player_menu a[href="/quests/quests.html"]');
+        }
         function findRoom() {
             if (isClubPage(space)) return document.querySelector('#content .club-page > .club-cover');
             return document.querySelector('#content > .blocAvatar.blocAvatarPaysage .large_room') ||
@@ -2589,6 +2604,27 @@
                 Object.assign(panel.style,{position:'fixed',right:'8px',bottom:'12px',margin:'0'});
             } else {
                 Object.assign(panel.style,{position:'relative',right:'auto',bottom:'auto',margin:'12px auto'});
+            }
+            const quests = findQuests();
+            const q = quests?.getBoundingClientRect();
+            if (q && q.width > 0 && q.height > 0) {
+                if (dock.parentNode !== document.documentElement) document.documentElement.appendChild(dock);
+                dock.dataset.fallback = '0';
+                // À droite de Quêtes si la marge le permet ; sinon juste en dessous,
+                // sans masquer le lien natif ni réduire le casque.
+                const side = q.right + 6 + 72 <= window.innerWidth - 4;
+                const x = side ? q.right + 6 : Math.max(4, Math.min(q.right - 72, window.innerWidth - 76));
+                const menu = document.querySelector('#player_menu')?.getBoundingClientRect();
+                const y = side ? Math.max(4, q.top + (q.height - 72) / 2) : Math.max(q.bottom, menu?.bottom || q.bottom) + 6;
+                dock.hidden = q.bottom <= 0 || q.top >= window.innerHeight || q.right <= 0 || q.left >= window.innerWidth || y + 72 > window.innerHeight;
+                if (!dock.hidden) {
+                    dock.style.left = x + 'px';
+                    dock.style.top = y + 'px';
+                } else {
+                    controls.hidden = true;
+                    headset.setAttribute('aria-expanded', 'false');
+                }
+                return;
             }
             const room = findRoom();
             const bounds = room?.getBoundingClientRect();
@@ -2621,7 +2657,11 @@
         window.addEventListener('scroll', layout, {capture:true, passive:true});
         const roomObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(layout) : null;
         const initialRoom = findRoom();
+        const initialQuests = findQuests();
+        const initialMenu = document.querySelector('#player_menu');
         if (initialRoom) roomObserver?.observe(initialRoom);
+        if (initialQuests) roomObserver?.observe(initialQuests);
+        if (initialMenu) roomObserver?.observe(initialMenu);
         const initialCentral = document.querySelector('#contentContainer') || document.querySelector('#content');
         if (initialCentral && initialCentral !== initialRoom) roomObserver?.observe(initialCentral);
         headset.addEventListener('click', () => {
@@ -3569,7 +3609,7 @@
             <div class="sfplus-editor" id="sfplus-editor-interface" hidden>
                 <strong>Couleurs de l'interface</strong>
                 <div class="sfplus-note">
-                    Réglages propres à cet espace (profil ou club), visibles par les visiteurs SF+ après publication. Les autres pages conservent leurs couleurs originales (hors Mode Sombre).
+                    Réglages propres à cet espace (profil ou club, topics inclus), visibles par les visiteurs SF+ après publication. Les autres pages conservent leurs couleurs originales (hors Mode Sombre).
                     Clique sur une couleur pour la modifier. Original rétablit la couleur du jeu ou du Mode Sombre.
                     La pipette prélève une couleur. Sur Firefox : clic sur un fond uni, Maj + clic pour le texte ; tu peux aussi coller un code hexadécimal.
                 </div>
@@ -3778,7 +3818,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.19
+                SF+ Communautaire — V.0.5.20
             </div>
 
         </section>
@@ -3982,11 +4022,16 @@
             button.disabled = !authorized;
         });
 
-        interfaceOption.disabled = !canEditProfileSettings();
+        interfaceOption.disabled = !canEditInterfaceSettings();
         musicOption.disabled = !canEditProfileSettings();
-        if (!canEditProfileSettings()) {
+        if (!canEditInterfaceSettings()) {
             interfaceEditor.hidden = true;
+            interfaceOption.classList.remove('active');
+            interfaceOption.setAttribute('aria-expanded', 'false');
+        }
+        if (!canEditProfileSettings()) {
             musicEditor.hidden = true;
+            musicOption.classList.remove('active');
         }
         retryAccess.hidden = true;
         accessDescription.textContent = '';
@@ -4428,7 +4473,7 @@
     );
 
     interfaceOption.addEventListener('click', () => {
-        if (!canEditProfileSettings()) return;
+        if (!canEditInterfaceSettings()) return;
         const wasOpen = !interfaceEditor.hidden;
         closeEditors();
         if (wasOpen) return;
@@ -4481,7 +4526,7 @@
         const hex = get('sfplus-interface-hex-' + key);
         const pipette = get('sfplus-interface-pick-' + key);
         const update = () => {
-            if (!canEditProfileSettings() || !validateColor(input.value)) return;
+            if (!canEditInterfaceSettings() || !validateColor(input.value)) return;
             if (!setLocalInterfaceColors({...getLocalInterfaceColors(), [key]: input.value})) return;
             hex.value = input.value;
             hex.removeAttribute('aria-invalid');
@@ -4513,7 +4558,7 @@
             update();
         }));
         reset.addEventListener('click', () => {
-            if (!canEditProfileSettings()) return;
+            if (!canEditInterfaceSettings()) return;
             const colors = getLocalInterfaceColors();
             delete colors[key];
             if (!setLocalInterfaceColors(colors)) return;
@@ -4583,7 +4628,7 @@
     });
 
     get('sfplus-interface-reset-all').addEventListener('click', () => {
-        if (!canEditProfileSettings() || !Object.keys(getLocalInterfaceColors()).length) return;
+        if (!canEditInterfaceSettings() || !Object.keys(getLocalInterfaceColors()).length) return;
         if (!confirm('Restaurer les couleurs originales ? Tes palettes enregistrées seront conservées et tes couleurs actuelles pourront être récupérées.')) return;
         switchInterfacePalette({});
         paletteStatus.textContent = 'Couleurs originales restaurées. Tu peux récupérer les précédentes.';
