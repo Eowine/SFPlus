@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.31
+// @version      0.5.32
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -1353,7 +1353,7 @@
 
     // Le document créatif reste isolé. Seuls les liens HTTPS visibles et les
     // résumés des volets et boutons de copie explicites reçoivent des clics relayés.
-    function reportOverlayLinks() {
+    function reportOverlayLinks(foreground) {
         const type = 'sfplus:overlay-links:v1';
         let previous = '';
         const toggleIds = new WeakMap();
@@ -1406,13 +1406,63 @@
             }
             report();
         });
+        // Le texte sélectionnable est reconstruit côté SF+ sans HTML ni CSS du créateur.
+        function readableTree(root) {
+            let nodes = 0, chars = 0;
+            const allowed = new Set(['DIV','P','OL','UL','LI','PRE','CODE','STRONG','B','EM','I','SPAN','BR','A']);
+            function visit(node, depth) {
+                if (++nodes > 500 || depth > 16) throw new Error('zone trop complexe');
+                if (node.nodeType === 3) {
+                    const text = node.nodeValue || '';
+                    chars += text.length;
+                    if (chars > 24000) throw new Error('zone trop longue');
+                    return text;
+                }
+                if (node.nodeType !== 1) return null;
+                if (node.tagName === 'BUTTON' && copyTargets.has(node)) {
+                    return {tag:'copy', text:copyTargets.get(node).textContent};
+                }
+                if (!allowed.has(node.tagName)) return null;
+                const children = Array.from(node.childNodes, child => visit(child, depth + 1)).filter(child => child !== null);
+                const result = {tag:node.tagName.toLowerCase(), children};
+                if (node.tagName === 'A') {
+                    try {
+                        const url = new URL(node.getAttribute('href'), document.baseURI);
+                        if (url.protocol === 'https:' && !url.username && !url.password) result.href = url.href;
+                    } catch (_) {}
+                }
+                return result;
+            }
+            try { return visit(root, 0); } catch (_) { return null; }
+        }
         function report() {
             prepareCopyButtons();
             const links = [];
             let copyBudget = 48000;
             visibleToggles = new Map();
+            const readable = [];
+            // Les panneaux explicites et les blocs pre sont sélectionnables au premier plan.
+            // Les liens ordinaires restent disponibles si le transfert d'un panneau échoue.
+            for (const node of foreground ? document.querySelectorAll('details[data-sfplus-toggle][open] [data-sfplus-readable], details[data-sfplus-toggle][open] pre') : []) {
+                if (readable.length >= 12 || readable.some(parent => parent.contains(node))) continue;
+                const css = getComputedStyle(node), r = node.getBoundingClientRect();
+                if (css.visibility !== 'visible' || css.display === 'none' || css.pointerEvents === 'none' || Number(css.opacity) === 0) continue;
+                if (r.width < 1 || r.height < 1 || r.left < 0 || r.top < 0 || r.right > innerWidth || r.top >= innerHeight) continue;
+                const h = Math.min(r.height, innerHeight - r.top - 8);
+                if (h < 20) continue;
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(h / 2, 20));
+                if (!hit || !node.contains(hit)) continue;
+                const tree = readableTree(node);
+                if (!tree) continue;
+                const size = JSON.stringify(tree).length;
+                if (size > copyBudget) continue;
+                copyBudget -= size;
+                readable.push(node);
+                links.push({kind:'readable', tree, code:node.tagName === 'PRE', x:r.left, y:r.top, w:r.width, h});
+            }
             for (const link of document.querySelectorAll('a[href], details[data-sfplus-toggle] > summary:first-of-type, button[data-sfplus-copy]')) {
                 if (links.length >= 300) break;
+                if (readable.some(node => node.contains(link))) continue;
                 const isToggle = link.tagName === 'SUMMARY';
                 const isCopy = link.tagName === 'BUTTON';
                 const details = isToggle ? link.parentElement : null;
@@ -1479,6 +1529,41 @@
         setInterval(report, 100);
     }
 
+    function validateReadableTree(value, limit) {
+        let count = 0, size = 0;
+        const allowed = new Set(['div','p','ol','ul','li','pre','code','strong','b','em','i','span','br','a','copy']);
+        function visit(node, depth) {
+            if (++count > 500 || depth > 16) throw new Error('zone invalide');
+            if (typeof node === 'string') {
+                size += node.length;
+                if (size > limit) throw new Error('texte trop long');
+                return node;
+            }
+            if (!node || typeof node !== 'object' || !allowed.has(node.tag)) throw new Error('balise interdite');
+            if (node.tag === 'copy') {
+                if (typeof node.text !== 'string' || !node.text.trim() || node.text.length > 24000) throw new Error('code invalide');
+                size += node.text.length;
+                if (size > limit) throw new Error('texte trop long');
+                return {tag:'copy', text:node.text};
+            }
+            if (!Array.isArray(node.children) || node.children.length > 500) throw new Error('enfants invalides');
+            const result = {tag:node.tag, children:node.children.map(child => visit(child, depth + 1))};
+            if (node.tag === 'a' && typeof node.href === 'string' && node.href.length <= 8192) {
+                try {
+                    const url = new URL(node.href);
+                    if (url.protocol === 'https:' && !url.username && !url.password) result.href = url.href;
+                } catch (_) {}
+            }
+            return result;
+        }
+        try {
+            const tree = visit(value, 0);
+            if (!tree || typeof tree !== 'object' || !['div','pre','p'].includes(tree.tag)) return null;
+            const cost = JSON.stringify(tree).length;
+            return cost <= limit ? {tree, cost} : null;
+        } catch (_) { return null; }
+    }
+
     function updateOverlayLinks(event) {
         if (event.origin !== 'null') return;
         const foreground = overlayFrame && overlayLinks && event.source === overlayFrame.contentWindow;
@@ -1492,8 +1577,13 @@
             if (!item || typeof item !== 'object') continue;
             const isToggle = item.kind === 'details';
             const isCopy = item.kind === 'copy';
-            let url;
-            if (isCopy) {
+            const isReadable = item.kind === 'readable';
+            let url, readable;
+            if (isReadable) {
+                if (!foreground || typeof item.code !== 'boolean') continue;
+                readable = validateReadableTree(item.tree, copyBudget);
+                if (!readable || item.code !== (readable.tree.tag === 'pre')) continue;
+            } else if (isCopy) {
                 if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 24000 || item.text.length > copyBudget) continue;
             } else if (isToggle) {
                 if (typeof item.id !== 'string' || !/^\d{1,12}$/.test(item.id) || typeof item.open !== 'boolean') continue;
@@ -1507,6 +1597,11 @@
             const w = Math.min(window.innerWidth, item.x + item.w) - x;
             const h = Math.min(window.innerHeight, item.y + item.h) - y;
             if (w < 1 || h < 1) continue;
+            if (isReadable) {
+                copyBudget -= readable.cost;
+                valid.push({kind:'readable', tree:readable.tree, code:item.code, x, y, w, h});
+                continue;
+            }
             const label = typeof item.label === 'string' ? item.label.slice(0,180) : (isCopy ? 'Copier le code' : isToggle ? 'Ouvrir ou fermer' : url.hostname);
             if (isCopy) {
                 copyBudget -= item.text.length;
@@ -1583,19 +1678,73 @@
     const creativeCopyPayloads = new WeakMap();
     const creativeCopyFeedback = new WeakMap();
 
+    const creativeReadableState = new WeakMap();
+
+    function renderReadableContent(host, item) {
+        const signature = JSON.stringify(item.tree);
+        if (creativeReadableState.get(host) === signature) return;
+        creativeReadableState.set(host, signature);
+        const shadow = host.shadowRoot || host.attachShadow({mode:'open'});
+        const style = document.createElement('style');
+        style.textContent = `
+            :host { color:#5e636b; font:500 13px/1.4 'Rajdhani','Bahnschrift',sans-serif; }
+            * { box-sizing:border-box; user-select:text; -webkit-user-select:text; }
+            .body { width:100%; min-height:100%; padding:0; background:#f7f7f7; color:#5e636b; overflow-wrap:anywhere; text-align:left; }
+            p { margin:0 0 8px; } ol,ul { margin:0 0 8px; padding-left:19px; }
+            pre { margin:8px 0; padding:9px; background:#292929; color:#ededed; border-radius:4px; font:11px/1.35 Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+            .only-code pre { margin:0; min-height:100%; }
+            a { color:#4b4e56; text-decoration:underline; font-weight:700; cursor:pointer; }
+            button { display:block; width:100%; margin:8px 0 4px; padding:6px 10px; border:1px solid #cfd4da; border-radius:4px; background:#ededed; color:#414141; font:600 12px/1.4 Arial,sans-serif; cursor:pointer; user-select:none; }
+        `;
+        function build(node) {
+            if (typeof node === 'string') return document.createTextNode(node);
+            if (node.tag === 'copy') {
+                const button = document.createElement('button');
+                button.type = 'button'; button.textContent = 'Copier le code';
+                button.setAttribute('aria-live','polite');
+                button.addEventListener('click', event => {
+                    if (!event.isTrusted || !host.isConnected || !button.isConnected) return;
+                    const feedback = message => {
+                        if (!button.isConnected) return;
+                        button.textContent = message;
+                        clearTimeout(creativeCopyFeedback.get(button));
+                        creativeCopyFeedback.set(button,setTimeout(() => {button.textContent='Copier le code';},1800));
+                    };
+                    try { Promise.resolve(GM_setClipboard(node.text,'text')).then(() => feedback('Code copié !'), () => feedback('Copie impossible')); }
+                    catch (_) { feedback('Copie impossible'); }
+                });
+                return button;
+            }
+            const element = document.createElement(node.tag === 'a' && !node.href ? 'span' : node.tag);
+            if (node.tag === 'a' && node.href) {
+                element.href = node.href; element.target = '_blank'; element.rel = 'noopener noreferrer'; element.referrerPolicy = 'no-referrer';
+            }
+            for (const child of node.children) element.appendChild(build(child));
+            return element;
+        }
+        const body = document.createElement('div');
+        body.className = 'body' + (item.code ? ' only-code' : '');
+        body.appendChild(build(item.tree));
+        shadow.replaceChildren(style, body);
+    }
+
     function renderCreativeLinks(layer, valid) {
         // Réutiliser les zones : ne pas perdre le focus clavier lors d'une animation.
         valid.forEach((item, index) => {
             const isToggle = item.kind === 'details';
             const isCopy = item.kind === 'copy';
-            const kind = isCopy ? 'copy' : isToggle ? 'details' : 'link';
-            const tag = isToggle || isCopy ? 'BUTTON' : 'A';
+            const isReadable = item.kind === 'readable';
+            const kind = isReadable ? 'readable' : isCopy ? 'copy' : isToggle ? 'details' : 'link';
+            const tag = isReadable ? 'DIV' : isToggle || isCopy ? 'BUTTON' : 'A';
             let link = layer.children[index];
             if (!link || link.tagName !== tag || link.dataset.sfplusCreativeKind !== kind) {
                 const old = link;
                 link = document.createElement(tag.toLowerCase());
                 link.dataset.sfplusCreativeKind = kind;
-                if (isCopy) {
+                if (isReadable) {
+                    link.setAttribute('role','region');
+                    link.setAttribute('aria-label','Texte sélectionnable SF+');
+                } else if (isCopy) {
                     link.type = 'button';
                     link.addEventListener('click', event => {
                         // Jamais de copie sur un message du calque ou un clic synthétique.
@@ -1638,10 +1787,20 @@
                 link.style.cssText = 'all:initial!important;position:absolute!important;display:block!important;box-sizing:border-box!important;pointer-events:auto!important;cursor:pointer!important;background:transparent!important;outline-offset:2px!important;';
                 link.addEventListener('focus', () => link.style.setProperty('outline', '2px solid #b69b79', 'important'));
                 link.addEventListener('blur', () => link.style.removeProperty('outline'));
+                if (isReadable) {
+                    link.style.setProperty('overflow','auto','important');
+                    link.style.setProperty('user-select','text','important');
+                    link.style.setProperty('-webkit-user-select','text','important');
+                    link.style.setProperty('cursor','auto','important');
+                    link.style.setProperty('overscroll-behavior','contain','important');
+                    link.style.setProperty('background',item.code ? '#292929' : '#f7f7f7','important');
+                }
                 if (old) old.replaceWith(link);
                 else layer.appendChild(link);
             }
-            if (isCopy) {
+            if (isReadable) {
+                renderReadableContent(link,item);
+            } else if (isCopy) {
                 const changed = creativeCopyPayloads.get(link) !== item.text;
                 creativeCopyPayloads.set(link, item.text);
                 if (changed) {
@@ -1724,14 +1883,14 @@
     window.addEventListener('resize', refreshBackgroundLinks);
     window.addEventListener('scroll', refreshBackgroundLinks, true);
 
-    function createHTMLDocument(value, allowJS) {
+    function createHTMLDocument(value, allowJS, foreground = false) {
         const content = prepareHTML(value, allowJS);
         // En mode simple, le nonce autorise seulement le relais SF+, pas le JS créatif.
         const nonce = !allowJS
             ? Array.from(crypto.getRandomValues(new Uint8Array(18)), n => n.toString(16).padStart(2, '0')).join('')
             : '';
         const scriptPolicy = allowJS ? "'unsafe-inline'" : nonce ? "'nonce-" + nonce + "'" : "'none'";
-        const linkBridge = '<script' + (nonce ? ' nonce="' + nonce + '"' : '') + '>(' + reportOverlayLinks.toString() + ')();</script>';
+        const linkBridge = '<script' + (nonce ? ' nonce="' + nonce + '"' : '') + '>(' + reportOverlayLinks.toString() + ')(' + JSON.stringify(foreground) + ');</script>';
 
         return `
             <!DOCTYPE html>
@@ -1834,7 +1993,7 @@
         `;
 
         frame.addEventListener('load', () => sendCreativeLayout(frame, measureCreativeLeftSpace(), true));
-        frame.srcdoc = createHTMLDocument(value, allowJS);
+        frame.srcdoc = createHTMLDocument(value, allowJS, foreground);
 
         if (foreground) {
             overlayFrame = frame;
@@ -4307,7 +4466,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.31
+                SF+ Communautaire — V.0.5.32
             </div>
 
         </section>
