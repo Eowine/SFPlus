@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.30
+// @version      0.5.31
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -1352,13 +1352,32 @@
     }
 
     // Le document créatif reste isolé. Seuls les liens HTTPS visibles et les
-    // résumés des volets details[data-sfplus-toggle] reçoivent des clics relayés.
+    // résumés des volets et boutons de copie explicites reçoivent des clics relayés.
     function reportOverlayLinks() {
         const type = 'sfplus:overlay-links:v1';
         let previous = '';
         const toggleIds = new WeakMap();
         let visibleToggles = new Map();
         let nextToggleId = 0;
+        const copyButtons = new WeakMap();
+        const copyTargets = new WeakMap();
+        function prepareCopyButtons() {
+            for (const pre of document.querySelectorAll('details[data-sfplus-toggle] pre')) {
+                const text = pre.textContent;
+                if (!text.trim() || text.length > 24000) continue;
+                const previousButton = copyButtons.get(pre);
+                if (previousButton?.isConnected && previousButton.nextElementSibling === pre) continue;
+                if (previousButton) previousButton.remove();
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.setAttribute('data-sfplus-copy', '');
+                button.textContent = 'Copier le code';
+                button.style.cssText = 'display:block!important;box-sizing:border-box!important;width:100%!important;margin:8px 0 4px!important;padding:6px 10px!important;border:1px solid #cfd4da!important;border-radius:4px!important;background:#ededed!important;color:#414141!important;font:600 12px/1.4 Arial,sans-serif!important;cursor:pointer!important;pointer-events:auto!important;text-align:center!important;';
+                pre.before(button);
+                copyButtons.set(pre, button);
+                copyTargets.set(button, pre);
+            }
+        }
         // Seule la géométrie disponible est communiquée au document isolé.
         addEventListener('message', event => {
             if (event.source !== parent || !event.data) return;
@@ -1388,14 +1407,22 @@
             report();
         });
         function report() {
+            prepareCopyButtons();
             const links = [];
+            let copyBudget = 48000;
             visibleToggles = new Map();
-            for (const link of document.querySelectorAll('a[href], details[data-sfplus-toggle] > summary:first-of-type')) {
+            for (const link of document.querySelectorAll('a[href], details[data-sfplus-toggle] > summary:first-of-type, button[data-sfplus-copy]')) {
                 if (links.length >= 300) break;
                 const isToggle = link.tagName === 'SUMMARY';
+                const isCopy = link.tagName === 'BUTTON';
                 const details = isToggle ? link.parentElement : null;
-                let url;
-                if (!isToggle) {
+                let url, copyText;
+                if (isCopy) {
+                    const pre = copyTargets.get(link);
+                    if (!pre?.isConnected || link.nextElementSibling !== pre || !pre.closest('details[data-sfplus-toggle][open]')) continue;
+                    copyText = pre.textContent;
+                    if (!copyText.trim() || copyText.length > 24000 || copyText.length > copyBudget) continue;
+                } else if (!isToggle) {
                     try { url = new URL(link.getAttribute('href'), document.baseURI); }
                     catch (_) { continue; }
                     if (url.protocol !== 'https:' || url.username || url.password) continue;
@@ -1424,12 +1451,16 @@
                     if (w < 1 || h < 1) continue;
                     const hit = document.elementFromPoint(x + w / 2, y + h / 2);
                     if (!hit || !link.contains(hit)) continue;
-                    const label = (link.getAttribute('aria-label') || link.textContent.trim() || link.title || (isToggle ? 'Ouvrir ou fermer' : url.hostname)).slice(0, 180);
+                    const label = (link.getAttribute('aria-label') || link.textContent.trim() || link.title || (isCopy ? 'Copier le code' : isToggle ? 'Ouvrir ou fermer' : url.hostname)).slice(0, 180);
                     if (isToggle) {
                         if (!toggleIds.has(details)) toggleIds.set(details, String(++nextToggleId));
                         const id = toggleIds.get(details);
                         visibleToggles.set(id, details);
                         links.push({kind:'details', id, open:details.open, label, x, y, w, h});
+                    } else if (isCopy) {
+                        if (copyText.length > copyBudget) break;
+                        copyBudget -= copyText.length;
+                        links.push({kind:'copy', text:copyText, label:'Copier le code', x, y, w, h});
                     } else {
                         links.push({href:url.href, label, x, y, w, h});
                     }
@@ -1456,11 +1487,15 @@
         const data = event.data;
         if (!data || data.type !== 'sfplus:overlay-links:v1' || !Array.isArray(data.links)) return;
         const valid = [];
+        let copyBudget = 48000;
         for (const item of data.links.slice(0, 300)) {
             if (!item || typeof item !== 'object') continue;
             const isToggle = item.kind === 'details';
+            const isCopy = item.kind === 'copy';
             let url;
-            if (isToggle) {
+            if (isCopy) {
+                if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 24000 || item.text.length > copyBudget) continue;
+            } else if (isToggle) {
                 if (typeof item.id !== 'string' || !/^\d{1,12}$/.test(item.id) || typeof item.open !== 'boolean') continue;
             } else {
                 if (typeof item.href !== 'string' || item.href.length > 8192) continue;
@@ -1472,8 +1507,13 @@
             const w = Math.min(window.innerWidth, item.x + item.w) - x;
             const h = Math.min(window.innerHeight, item.y + item.h) - y;
             if (w < 1 || h < 1) continue;
-            const label = typeof item.label === 'string' ? item.label.slice(0,180) : (isToggle ? 'Ouvrir ou fermer' : url.hostname);
-            valid.push(isToggle ? {kind:'details', id:item.id, open:item.open, label, x, y, w, h} : {href:url.href, label, x, y, w, h});
+            const label = typeof item.label === 'string' ? item.label.slice(0,180) : (isCopy ? 'Copier le code' : isToggle ? 'Ouvrir ou fermer' : url.hostname);
+            if (isCopy) {
+                copyBudget -= item.text.length;
+                valid.push({kind:'copy', text:item.text, label:'Copier le code', x, y, w, h});
+            } else {
+                valid.push(isToggle ? {kind:'details', id:item.id, open:item.open, label, x, y, w, h} : {href:url.href, label, x, y, w, h});
+            }
         }
         if (foreground) {
             renderCreativeLinks(overlayLinks, valid);
@@ -1540,16 +1580,48 @@
         renderCreativeLinks(backgroundLinks, visible);
     }
 
+    const creativeCopyPayloads = new WeakMap();
+    const creativeCopyFeedback = new WeakMap();
+
     function renderCreativeLinks(layer, valid) {
         // Réutiliser les zones : ne pas perdre le focus clavier lors d'une animation.
         valid.forEach((item, index) => {
             const isToggle = item.kind === 'details';
-            const tag = isToggle ? 'BUTTON' : 'A';
+            const isCopy = item.kind === 'copy';
+            const kind = isCopy ? 'copy' : isToggle ? 'details' : 'link';
+            const tag = isToggle || isCopy ? 'BUTTON' : 'A';
             let link = layer.children[index];
-            if (!link || link.tagName !== tag) {
+            if (!link || link.tagName !== tag || link.dataset.sfplusCreativeKind !== kind) {
                 const old = link;
                 link = document.createElement(tag.toLowerCase());
-                if (isToggle) {
+                link.dataset.sfplusCreativeKind = kind;
+                if (isCopy) {
+                    link.type = 'button';
+                    link.addEventListener('click', event => {
+                        // Jamais de copie sur un message du calque ou un clic synthétique.
+                        if (!event.isTrusted || !link.isConnected || (layer !== overlayLinks && layer !== backgroundLinks)) return;
+                        const text = creativeCopyPayloads.get(link);
+                        if (typeof text !== 'string' || !text.trim() || text.length > 24000) return;
+                        const feedback = message => {
+                            if (!link.isConnected || creativeCopyPayloads.get(link) !== text) return;
+                            const oldTimer = creativeCopyFeedback.get(link);
+                            if (oldTimer !== undefined) clearTimeout(oldTimer);
+                            link.textContent = message;
+                            link.title = message;
+                            creativeCopyFeedback.set(link, setTimeout(() => {
+                                creativeCopyFeedback.delete(link);
+                                link.textContent = 'Copier le code';
+                                link.title = 'Copier le code';
+                            }, 1800));
+                        };
+                        try {
+                            const result = GM_setClipboard(text, 'text');
+                            Promise.resolve(result).then(() => feedback('Code copié !'), () => feedback('Copie impossible'));
+                        } catch (_) {
+                            feedback('Copie impossible');
+                        }
+                    });
+                } else if (isToggle) {
                     link.type = 'button';
                     link.addEventListener('click', () => {
                         const frame = layer === overlayLinks ? overlayFrame : layer === backgroundLinks ? htmlFrame : null;
@@ -1569,7 +1641,23 @@
                 if (old) old.replaceWith(link);
                 else layer.appendChild(link);
             }
-            if (isToggle) {
+            if (isCopy) {
+                const changed = creativeCopyPayloads.get(link) !== item.text;
+                creativeCopyPayloads.set(link, item.text);
+                if (changed) {
+                    const timer = creativeCopyFeedback.get(link);
+                    if (timer !== undefined) clearTimeout(timer);
+                    creativeCopyFeedback.delete(link);
+                    link.textContent = 'Copier le code';
+                    link.title = 'Copier le code';
+                }
+                link.setAttribute('aria-label', 'Copier le code');
+                link.setAttribute('aria-live', 'polite');
+                // Le bouton natif visible recouvre uniquement son équivalent dans le calque.
+                for (const [key, val] of [['background','#ededed'],['color','#414141'],['border','1px solid #cfd4da'],['border-radius','4px'],['font','600 12px/1.4 Arial,sans-serif'],['text-align','center'],['overflow','hidden']]) {
+                    link.style.setProperty(key, val, 'important');
+                }
+            } else if (isToggle) {
                 link.dataset.sfplusToggleId = item.id;
                 link.title = item.label;
                 link.setAttribute('aria-label', item.label);
@@ -4219,7 +4307,7 @@
             </div>
 
             <div class="sfplus-footer">
-                SF+ Communautaire — V.0.5.30
+                SF+ Communautaire — V.0.5.31
             </div>
 
         </section>
