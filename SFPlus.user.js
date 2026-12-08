@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SF+ — SailorFuku Communautaire
 // @namespace    sfplus.community
-// @version      0.5.33
+// @version      0.5.34
 // @description  Personnalisation locale et communautaire
 // @homepageURL  https://github.com/Eowine/SFPlus
 // @updateURL    https://raw.githubusercontent.com/Eowine/SFPlus/main/SFPlus.user.js
@@ -2841,7 +2841,27 @@
         }
         // Le réglage des boutons reste prioritaire sur les encadrés.
         add(nativeButtons, background(buttons) + foreground(buttonText));
+        // Les bordures de ces quatre boutons du profil suivent le réglage
+        // « Texte des boutons », sans modifier leurs fonds ni leurs fonctions.
+        if (buttonText) {
+            add([
+                '.button-profile-outfit-edit',
+                '.button-profile-decoration-edit',
+                '.button-profile-extra',
+                '.button-profile-bubble'
+            ].map(selector => '#container ' + selector),
+                'border-color:' + buttonText + '!important;');
+        }
         if (buttons) {
+            // L'ombre de relief des boutons du profil reprend la couleur du fond,
+            // tandis que leur bordure conserve la couleur du texte.
+            add([
+                '.button-profile-outfit-edit',
+                '.button-profile-decoration-edit',
+                '.button-profile-extra',
+                '.button-profile-bubble'
+            ].map(selector => '#container ' + selector),
+                'box-shadow:inset 0 -2px 0 ' + buttons + '!important;');
             add(nativeButtons.map(selector => selector + ':hover:not(:disabled)'),
                 'background-color:color-mix(in srgb,' + buttons + ' 84%, ' + (buttonText || '#777777') + ')!important;');
         }
